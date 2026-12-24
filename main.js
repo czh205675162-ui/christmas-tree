@@ -19,7 +19,7 @@ let ringGroup;
 let heartGroup, heartLight, heartGlow;
 let photoObjects = [];
 
-// 开场动画状态：粒子团弹跳旋转 → 绕树飞行带出粒子树
+// 开场动画状态：爱心火团弹跳 → 绕树飞行带出粒子树
 let openingT = 0;
 let openingDone = false;
 let openingRevealSent = false;
@@ -602,7 +602,7 @@ export function pulsePhoto(id) {
 }
 
 /* ============================================================
-   四点五、开场：粒子团弹跳旋转 → 绕树飞行带出圣诞树
+   四点五、开场：爱心火团弹跳 → 绕树飞行带出圣诞树
    ============================================================ */
 const OPENING_TRAIL_COUNT = 90;
 
@@ -610,26 +610,43 @@ function buildOpening() {
   openingGroup = new THREE.Group();
   scene.add(openingGroup);
 
-  // 一小团发光粒子：粉为主、少量蓝点缀，位置随机分布在小球体内
+  // 开场爱心火团：心形粒子云 + 向上升腾的火舌 + 高热亮芯 + 暖色光晕
   openingCluster = new THREE.Group();
   openingGroup.add(openingCluster);
 
-  const makeCluster = (count, spread, size, baseOpacity, pink, blue, blueRatio) => {
+  // 经典心形参数方程，归一化并居中（y 顶部双弧、底部尖角）
+  const heartPoint = (a) => {
+    const x = 16 * Math.pow(Math.sin(a), 3);
+    const y = 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a);
+    return [x / 17, (y + 2.65) / 17];
+  };
+  const FIRE_OUT = [1.0, 0.24, 0.14], FIRE_MID = [1.0, 0.52, 0.18], FIRE_GOLD = [1.0, 0.8, 0.36], FIRE_HOT = [1.0, 0.95, 0.78], FIRE_PINK = [1.0, 0.36, 0.52];
+  const mixColor = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
+  const makeHeartLayer = (count, size, baseOpacity, opts) => {
+    const { rMin = 0, rMax = 1, depth = 0.34, flame = 0, colorAt } = opts;
     const pos = new Float32Array(count * 3);
     const col = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      const u = Math.random() * 2 - 1;
-      const th = Math.random() * Math.PI * 2;
-      const s = Math.sqrt(1 - u * u);
-      const r = Math.pow(Math.random(), 0.75) * spread;
-      pos[i * 3] = Math.cos(th) * s * r;
-      pos[i * 3 + 1] = u * r;
-      pos[i * 3 + 2] = Math.sin(th) * s * r;
-      const b = 0.7 + Math.random() * 0.3;
-      const tint = Math.random() < blueRatio ? blue : pink;
-      col[i * 3] = b * tint[0];
-      col[i * 3 + 1] = b * tint[1];
-      col[i * 3 + 2] = b * tint[2];
+      const a = Math.random() * Math.PI * 2;
+      const [hx, hy] = heartPoint(a);
+      const r = Math.sqrt(rand(rMin * rMin, rMax * rMax));
+      let px = hx * r, py = hy * r;
+      let pz = rand(-1, 1) * depth * (1 - 0.35 * r);
+      let c;
+      if (flame > 0 && Math.random() < 0.42) {
+        // 从心形上半部窜出的火舌：向上拉长、收窄，越靠焰尖越亮
+        const topK = clamp((hy - 0.05) / 0.8);
+        const lift = Math.pow(Math.random(), 1.7) * flame * (0.3 + topK);
+        px = hx * rand(0.85, 1.08) + rand(-0.1, 0.1) * (0.5 + topK);
+        py = hy * rand(0.9, 1.04) + lift;
+        pz = rand(-1, 1) * depth * 0.65;
+        c = mixColor(FIRE_MID, FIRE_GOLD, Math.pow(clamp(lift / flame), 0.8));
+      } else {
+        c = colorAt(r, py);
+      }
+      const b = 0.72 + Math.random() * 0.28;
+      pos[i * 3] = px; pos[i * 3 + 1] = py; pos[i * 3 + 2] = pz;
+      col[i * 3] = c[0] * b; col[i * 3 + 1] = c[1] * b; col[i * 3 + 2] = c[2] * b;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -640,12 +657,38 @@ function buildOpening() {
       depthWrite: false, sizeAttenuation: true, toneMapped: false,
     }));
     pts.userData.baseOpacity = baseOpacity;
+    pts.userData.flickerPhase = rand(0, Math.PI * 2);
     pts.frustumCulled = false;
     openingCluster.add(pts);
   };
-  // 外层松散光点 + 内层亮芯，保持能看出一粒粒的粒子感
-  makeCluster(26, 0.46, 0.56, 0.9, [1.0, 0.45, 0.72], [0.42, 0.66, 1.0], 0.22);
-  makeCluster(12, 0.18, 0.3, 1.0, [1.0, 0.72, 0.86], [0.5, 0.74, 1.0], 0.12);
+  // 外层火舌与轮廓：底部偏深红，向上转橙金
+  makeHeartLayer(240, 0.34, 0.9, {
+    rMin: 0.8, rMax: 1.06, depth: 0.36, flame: 0.45,
+    colorAt: (r, py) => mixColor(FIRE_MID, FIRE_OUT, clamp(0.75 - py * 0.55)),
+  });
+  // 火焰主体：由内向外 亮白 → 金 → 橙，少量粉红点缀呼应树顶爱心
+  makeHeartLayer(300, 0.44, 0.95, {
+    rMin: 0.12, rMax: 0.96, depth: 0.42,
+    colorAt: (r) => {
+      const c = r < 0.5 ? mixColor(FIRE_HOT, FIRE_GOLD, r / 0.5) : mixColor(FIRE_GOLD, FIRE_MID, (r - 0.5) / 0.5);
+      return Math.random() < 0.18 ? mixColor(c, FIRE_PINK, 0.55) : c;
+    },
+  });
+  // 高热亮芯：小而密集的暖白光点
+  makeHeartLayer(120, 0.56, 1.0, {
+    rMin: 0, rMax: 0.5, depth: 0.2,
+    colorAt: (r) => mixColor([1.0, 0.98, 0.9], FIRE_GOLD, clamp(r * 1.6)),
+  });
+  // 整体暖色光晕，让火团像在燃烧
+  const fireGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: radialTexture("rgba(255,220,160,0.9)", "rgba(255,120,60,0.35)", "rgba(255,60,30,0)"),
+    color: 0xffb466, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.55,
+  }));
+  fireGlow.scale.set(3.1, 3.1, 1);
+  fireGlow.position.z = -0.25;
+  fireGlow.userData.baseOpacity = 0.55;
+  fireGlow.userData.isGlow = true;
+  openingCluster.add(fireGlow);
 
   // 流星粒子尾巴：只在绕树上升阶段出现，头粉尾蓝、由亮到灭
   const trailGeo = new THREE.BufferGeometry();
@@ -683,7 +726,7 @@ function buildOpening() {
   openingRipples = [];
   for (let i = 0; i < 3; i++) {
     const mesh = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
-      color: 0xcfe9ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+      color: 0xffcf9a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
       depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
     }));
     mesh.rotation.x = -Math.PI / 2;
@@ -757,19 +800,28 @@ function updateOpeningRipples(dt) {
 function updateOpening(t) {
   const path = starPath(t);
   openingGroup.position.set(path.x, path.y, path.z);
-  // 粒子团边跳边翻转，看起来像一小团光在打转
-  openingCluster.rotation.y = path.spin * 1.9;
-  openingCluster.rotation.x = Math.sin(path.spin * 1.3) * 0.4;
-  openingCluster.rotation.z = Math.cos(path.spin * 1.1) * 0.3;
+  // 爱心火团面朝镜头轻轻摇摆（不再整圈翻滚），保持心形轮廓清晰
+  openingCluster.rotation.y = Math.sin(path.spin * 0.75) * 0.36;
+  openingCluster.rotation.x = Math.sin(path.spin * 0.95) * 0.13;
+  openingCluster.rotation.z = Math.sin(path.spin * 0.85 + 0.5) * 0.15;
 
   const settleK = smoothstep(0.35, 1, path.settle);
   const opacity = 1 - settleK;
   openingCluster.children.forEach((layer) => {
-    layer.material.opacity = layer.userData.baseOpacity * opacity;
+    const ph = layer.userData.flickerPhase || 0;
+    const flicker = layer.userData.isGlow
+      ? 0.82 + 0.18 * Math.sin(t * 10.5) + 0.08 * Math.sin(t * 23.0 + 1.7)
+      : 0.86 + 0.14 * Math.sin(t * 11.0 + ph);
+    layer.material.opacity = layer.userData.baseOpacity * opacity * flicker;
   });
-  // 每层粒子轻微呼吸，保持粒子团生动
-  const breathe = 1 + 0.08 * Math.sin(t * 7.3);
-  openingCluster.scale.setScalar((1 - 0.55 * settleK) * breathe);
+  // 心跳（扑通两下）+ 火焰高频抖动，让火团像有生命一样跳动
+  const beatPhase = (t * 1.85) % 1;
+  const lub = Math.exp(-Math.pow((beatPhase - 0.1) / 0.07, 2));
+  const dub = 0.62 * Math.exp(-Math.pow((beatPhase - 0.3) / 0.08, 2));
+  const beat = 1 + 0.11 * (lub + dub);
+  const fireFlicker = 1 + 0.045 * Math.sin(t * 19.0) + 0.025 * Math.sin(t * 31.0 + 1.3);
+  const fireScale = (1 - 0.55 * settleK) * beat * fireFlicker;
+  openingCluster.scale.set(fireScale, fireScale * (1 + 0.03 * Math.sin(t * 13.0)), fireScale);
   openingGroup.visible = opacity > 0.02;
 
   // 星星飞到哪，粒子树就亮到哪
@@ -1065,7 +1117,7 @@ export function bootScene() {
     renderer.setSize(window.innerWidth, window.innerHeight, false);
   });
 
-  // 初始化开场：粒子团从底部弹跳旋转，再绕树带出粒子树；减弱动态时直接呈现完整树
+  // 初始化开场：爱心火团从底部弹跳，再绕树带出粒子树；减弱动态时直接呈现完整树
   if (openingReduced.matches) {
     openingDone = true;
     openingRevealAmt = 2;
