@@ -416,7 +416,7 @@ function buildStars() {
   })));
 }
 
-/** 下雪特效：GPU 循环飘落，不占用主线程逐粒子更新 */
+/** 下雪特效：GPU 循环飘落，不占用主线程逐粒子更新；片元着色器绘制六角枝晶雪花 */
 const SNOW_VERT = `
   attribute float aSize;
   attribute float aPhase;
@@ -427,6 +427,8 @@ const SNOW_VERT = `
   uniform float uHeight;
   uniform float uSpan;
   varying float vAlpha;
+  varying float vRot;
+  varying float vPx;
   void main() {
     vec3 pos = position;
     float fall = mod(pos.y + uTime * aSpeed, uSpan);
@@ -436,33 +438,57 @@ const SNOW_VERT = `
     // 顶部入场与底部淡出，避免循环时突然出现或消失
     float hNorm = fall / uSpan;
     float edgeFade = smoothstep(0.0, 0.08, hNorm) * smoothstep(1.0, 0.9, hNorm);
-    vAlpha = (0.5 + 0.5 * sin(uTime * 1.8 + aPhase * 3.0)) * edgeFade;
+    vAlpha = (0.62 + 0.38 * sin(uTime * 1.8 + aPhase * 3.0)) * edgeFade;
+    // 每片雪花绕自身缓慢旋转
+    vRot = aPhase * 1.7 + uTime * (0.22 + aSpeed * 0.12);
     vec4 mv = modelViewMatrix * vec4(pos, 1.0);
     // 离镜头太近的大雪花压一下尺寸，避免糊屏
     float dist = max(-mv.z, 0.1);
     float sizeFade = smoothstep(1.5, 5.0, dist);
     gl_PointSize = aSize * uDpr * (72.0 / dist) * mix(0.35, 1.0, sizeFade);
+    vPx = gl_PointSize;
     gl_Position = projectionMatrix * mv;
   }
 `;
 const SNOW_FRAG = `
   precision mediump float;
   varying float vAlpha;
+  varying float vRot;
+  varying float vPx;
+  float seg(vec2 p, vec2 a, vec2 b, float w) {
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    float dist = length(pa - ba * h);
+    return smoothstep(w, 0.0, dist);
+  }
   void main() {
-    vec2 uv = gl_PointCoord - 0.5;
-    float d = length(uv);
+    vec2 uv0 = gl_PointCoord - 0.5;
+    float d = length(uv0);
     if (d > 0.5) discard;
-    float halo = smoothstep(0.5, 0.0, d);
-    halo *= halo;
-    float core = smoothstep(0.16, 0.0, d);
-    float glow = halo * 0.55 + core * 0.65;
-    vec3 col = mix(vec3(0.8, 0.9, 1.0), vec3(1.0), core);
-    gl_FragColor = vec4(col, glow * clamp(vAlpha, 0.0, 1.0) * 0.85);
+    float c = cos(vRot), s = sin(vRot);
+    vec2 uv = mat2(c, -s, s, c) * uv0;
+    // 六重对称折叠：把方向折进 60° 扇形，一条主臂 + 三对侧枝构成六角雪花
+    float sector = 1.04719755;
+    float ang = mod(atan(uv.y, uv.x) + sector * 0.5, sector) - sector * 0.5;
+    vec2 q = vec2(cos(ang), sin(ang)) * d;
+    q.y = abs(q.y);
+    // 线宽至少约 1.8 像素，小雪花也能看清枝杈
+    float w = max(0.02, 0.9 / max(vPx, 1.0));
+    float crystal = seg(q, vec2(0.0, 0.0), vec2(0.47, 0.0), w);
+    crystal = max(crystal, seg(q, vec2(0.19, 0.0), vec2(0.26, 0.118), w));
+    crystal = max(crystal, seg(q, vec2(0.31, 0.0), vec2(0.365, 0.092), w));
+    crystal = max(crystal, seg(q, vec2(0.42, 0.0), vec2(0.455, 0.058), w));
+    // 中心亮核 + 极淡柔光，像一片晶莹的雪花
+    float core = smoothstep(0.13, 0.02, d);
+    float glow = smoothstep(0.5, 0.18, d) * 0.12;
+    float alpha = max(crystal, max(core * 0.85, glow)) * clamp(vAlpha, 0.0, 1.0);
+    vec3 col = mix(vec3(0.82, 0.91, 1.0), vec3(1.0), max(crystal, core));
+    gl_FragColor = vec4(col, alpha * 0.95);
   }
 `;
 
 function buildSnow() {
-  const N = 1400;
+  const N = 2300;
   const SPAN = 34;
   const HEIGHT = 22;
   const pos = new Float32Array(N * 3);
@@ -474,7 +500,7 @@ function buildSnow() {
     pos[i * 3] = rand(-26, 26);
     pos[i * 3 + 1] = rand(0, SPAN);               // 0..SPAN 的初始相位，实际高度在 shader 里循环
     pos[i * 3 + 2] = rand(-22, 12);
-    sizes[i] = Math.random() < 0.09 ? rand(5.8, 9.0) : rand(2.8, 5.2);
+    sizes[i] = Math.random() < 0.08 ? rand(6.8, 10.5) : rand(3.6, 6.4);
     phases[i] = rand(0, Math.PI * 2);
     speeds[i] = rand(0.9, 2.4);
     sways[i] = rand(0.25, 1.0);
