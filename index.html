@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#030b08">
 <title>A Christmas Wish · 圣诞的心愿</title>
-<link rel="stylesheet" href="./styles.css?v=20261224u">
+<link rel="stylesheet" href="./styles.css?v=20261224v">
 
 <!-- Three.js 模块映射：全部指向本地 vendor，彻底摆脱 CDN，离线可用 -->
 <script type="importmap">
@@ -61,6 +61,13 @@
           <rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3.5 3 3-2.5L20 17"/>
         </svg>
         <span>回忆</span>
+      </button>
+      <button class="icon-btn icon-btn--wide" id="photo-settings-btn" title="图片设置" aria-label="图片设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 6h8M17 6h3M4 12h3M12 12h8M4 18h10M19 18h1"/>
+          <circle cx="14.5" cy="6" r="2"/><circle cx="9.5" cy="12" r="2"/><circle cx="16.5" cy="18" r="2"/>
+        </svg>
+        <span>图片设置</span>
       </button>
       <button class="icon-btn" id="camera-toggle" title="摄像头" aria-label="摄像头">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
@@ -161,7 +168,7 @@
           <path d="M9 16.5l-2-1.3a2 2 0 00-2.4 3.1l4 4.7c2 2.4 4.6 3.7 8 3.7 4.8 0 7-3.3 7-7.8V17"/>
         </svg>
       </span>
-      <span class="gesture-item__copy"><b>比耶 · 回忆</b><small>比个 V，随机弹出一张照片</small></span>
+      <span class="gesture-item__copy"><b>比耶 · 回忆</b><small>比个 V，弹出一张回忆照片</small></span>
     </div>
   </div>
 
@@ -234,6 +241,42 @@
     </div>
 
     <div class="memory-panel__foot">每一张，都是我想和你重看的风景</div>
+  </section>
+
+  <!-- ============ 图片设置面板 ============ -->
+  <section class="memory-panel settings-panel" id="photo-settings-panel" aria-label="图片设置">
+    <div class="memory-panel__head">
+      <div>
+        <div class="eyebrow">Photo settings</div>
+        <h2>比耶弹出的照片</h2>
+      </div>
+      <button class="round-close" id="photo-settings-close" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="memory-panel__body">
+      <div class="settings-block">
+        <div class="settings-label">展示方式</div>
+        <div class="mode-switch" role="group" aria-label="展示方式">
+          <button class="mode-switch__btn is-active" id="photo-mode-random" data-mode="random" type="button" aria-pressed="true">随机展示</button>
+          <button class="mode-switch__btn" id="photo-mode-ordered" data-mode="ordered" type="button" aria-pressed="false">按顺序展示</button>
+        </div>
+        <p class="settings-hint" id="photo-mode-hint">每次比耶，从选中的照片里随机弹出一张（不会连着重复）。</p>
+      </div>
+
+      <div class="memory-list-head settings-list-head">
+        <span>默认展示的图片集合（点击勾选）</span>
+        <span><span id="photo-selected-count">00</span> 张</span>
+      </div>
+      <div class="settings-tools">
+        <button class="mini-btn" id="photo-select-all" type="button">全部选中</button>
+        <button class="mini-btn" id="photo-select-hearts" type="button">恢复默认（比心三张）</button>
+      </div>
+      <div class="memory-list settings-list" id="photo-settings-list"></div>
+    </div>
+
+    <div class="memory-panel__foot">设置会自动保存在本机 · 下次打开仍生效</div>
   </section>
 
   <!-- ============ 题字编辑弹窗 ============ -->
@@ -391,6 +434,6 @@
 
 </main>
 
-<script type="module" src="./app.js?v=20261224u"></script>
+<script type="module" src="./app.js?v=20261224v"></script>
 </body>
 </html>

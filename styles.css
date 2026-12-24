@@ -1199,6 +1199,168 @@ textarea:focus {
   text-align: center;
 }
 
+/* ---------- Photo settings panel ---------- */
+
+.settings-label {
+  margin-bottom: 10px;
+  color: var(--ivory-faint);
+  font-size: 8.5px;
+  letter-spacing: 0.13em;
+}
+
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mode-switch__btn {
+  padding: 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--ivory-soft);
+  font-family: var(--serif-zh);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  transition: color 220ms, border-color 220ms, background 220ms, box-shadow 220ms;
+}
+
+.mode-switch__btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ivory);
+}
+
+.mode-switch__btn.is-active {
+  border-color: rgba(255, 226, 169, 0.42);
+  background: rgba(255, 219, 150, 0.09);
+  color: var(--gold-bright);
+  box-shadow: inset 0 0 14px rgba(255, 211, 132, 0.06);
+}
+
+.settings-hint {
+  margin-top: 10px;
+  color: var(--ivory-faint);
+  font-size: 8.5px;
+  line-height: 1.7;
+  letter-spacing: 0.05em;
+}
+
+.settings-list-head {
+  margin-top: 20px;
+}
+
+.settings-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.settings-tools .mini-btn {
+  margin-top: 0;
+}
+
+.settings-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 239, 207, 0.1);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  font: inherit;
+  cursor: pointer;
+  transition: transform 400ms var(--ease-out), border-color 300ms, box-shadow 300ms;
+}
+
+.settings-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 229, 179, 0.28);
+}
+
+.settings-card img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: saturate(0.78) brightness(0.72);
+  transition: filter 300ms, transform 700ms var(--ease-out);
+}
+
+.settings-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 45%, rgba(0, 0, 0, 0.64));
+  pointer-events: none;
+}
+
+.settings-card__title {
+  position: absolute;
+  z-index: 2;
+  left: 8px;
+  right: 8px;
+  bottom: 7px;
+  overflow: hidden;
+  color: var(--ivory);
+  font-family: var(--serif-zh);
+  font-size: 8.5px;
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-card__check {
+  position: absolute;
+  z-index: 3;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(255, 239, 207, 0.35);
+  border-radius: 50%;
+  background: rgba(4, 10, 8, 0.55);
+  color: transparent;
+  transition: background 220ms, border-color 220ms, color 220ms, transform 220ms var(--ease-out);
+}
+
+.settings-card__check svg {
+  width: 10px;
+  height: 10px;
+}
+
+.settings-card.is-checked {
+  border-color: rgba(255, 226, 169, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 211, 132, 0.25), 0 10px 30px rgba(0, 0, 0, 0.32);
+}
+
+.settings-card.is-checked img {
+  filter: saturate(1) brightness(0.95);
+}
+
+.settings-card.is-checked .settings-card__check {
+  border-color: var(--gold-bright);
+  background: var(--gold-bright);
+  color: #1a1408;
+}
+
+.settings-list:empty::after {
+  content: "照片还在上树的路上…";
+  grid-column: 1 / -1;
+  padding: 18px 0;
+  color: var(--ivory-faint);
+  font-family: var(--serif-zh);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-align: center;
+}
+
 /* ---------- Detailed photo viewer ---------- */
 
 .photo-viewer {
@@ -2002,6 +2164,15 @@ textarea:focus {
   }
 
   .tagline {
+    display: none;
+  }
+
+  .icon-btn--wide {
+    width: 38px;
+    padding: 0;
+  }
+
+  .icon-btn--wide span {
     display: none;
   }
 

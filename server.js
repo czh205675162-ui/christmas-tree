@@ -38,8 +38,9 @@ function scanPhotosIn(dir, urlPrefix) {
       const st = fs.statSync(abs);
       if (!st.isFile()) continue;
       const base = name.replace(/\.[^.]+$/, "");
-      // 哈希风格的长文件名不适合做相框标题，换成简短 label
-      const title = /^[0-9a-f]{16,}$/i.test(base) ? "" : base;
+      // 哈希风格的长文件名不适合做相框标题，换成简短 label；比心三张给个可读标题
+      const heart = /^heart-0?(\d+)$/i.exec(base);
+      const title = /^[0-9a-f]{16,}$/i.test(base) ? "" : (heart ? `比心 · ${heart[1].padStart(2, "0")}` : base);
       out.push({
         name: title,
         url: urlPrefix + encodeURIComponent(name),   // 中文文件名安全编码

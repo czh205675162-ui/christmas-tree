@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224u";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224v";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -39,6 +39,14 @@ const els = {
   memoryClose: $("memory-close"),
   memoryList: $("memory-list"),
   memoryCount: $("memory-count"),
+  photoSettingsBtn: $("photo-settings-btn"),
+  photoSettingsPanel: $("photo-settings-panel"),
+  photoSettingsClose: $("photo-settings-close"),
+  photoSettingsList: $("photo-settings-list"),
+  photoSelectedCount: $("photo-selected-count"),
+  photoModeHint: $("photo-mode-hint"),
+  photoSelectAll: $("photo-select-all"),
+  photoSelectHearts: $("photo-select-hearts"),
   dropzone: $("dropzone"),
   fileInput: $("memory-file"),
   textInput: $("memory-text"),
@@ -912,7 +920,7 @@ const HUD_LABELS = {
   spin: ["旋掌 · 转动", "顺 / 逆时针转动手掌，让树旋转"],
   point: ["指尖 · 牵引", "食指牵引星光，让光随笔尖流动"],
   ok: ["OK · 心愿", "星光四散，一句只给你的话"],
-  v: ["比耶 · 回忆", "比个 V，随机弹出一张回忆照片"],
+  v: ["比耶 · 回忆", "比个 V，弹出一张回忆照片"],
 };
 
 function updateHUD(force = false) {
@@ -1053,19 +1061,79 @@ function watchOkPulse() {
 }
 
 /* ============================================================
-   六·六、比耶（V 手势）—— 随机弹出一张树上的照片
+   六·六、比耶（V 手势）—— 按「图片设置」弹出一张照片（默认随机三张比心）
    ============================================================ */
+const PHOTO_SETTINGS_KEY = "xmas-photo-settings-v1";
+const HEART_KEY_RE = /^heart-/i;
 let lastVPulse = 0;
 let lastShownPhotoId = null;
+
+function loadPhotoSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PHOTO_SETTINGS_KEY) || "null");
+    if (raw && typeof raw === "object") {
+      return {
+        mode: raw.mode === "ordered" ? "ordered" : "random",
+        selected: Array.isArray(raw.selected) ? raw.selected.filter(k => typeof k === "string") : null,
+      };
+    }
+  } catch (e) { /* 忽略损坏的本地设置 */ }
+  return { mode: "random", selected: null };
+}
+let photoSettings = loadPhotoSettings();
+function savePhotoSettings() {
+  try { localStorage.setItem(PHOTO_SETTINGS_KEY, JSON.stringify(photoSettings)); } catch (e) { /* 忽略 */ }
+}
+
+/** 照片稳定标识：取文件名去掉扩展名（heart-01 / 哈希名；data: 上传图用 id） */
+function photoKey(rec) {
+  const src = String(rec.src || "");
+  if (src.startsWith("data:")) return `data:${rec.id}`;
+  const clean = src.split(/[?#]/)[0];
+  let base = clean.slice(clean.lastIndexOf("/") + 1);
+  try { base = decodeURIComponent(base); } catch (e) { /* 保留原名 */ }
+  return base.replace(/\.[^.]+$/, "").toLowerCase() || `photo:${rec.id}`;
+}
+function heartPhotoKeys() {
+  return photos.map(photoKey).filter(k => HEART_KEY_RE.test(k));
+}
+/** 当前生效的选中集合；未手动设置或旧设置失效时回退到比心三张，再回退全部照片 */
+function effectivePhotoKeys() {
+  const all = photos.map(photoKey);
+  if (Array.isArray(photoSettings.selected)) {
+    const set = new Set(photoSettings.selected);
+    const chosen = all.filter(k => set.has(k));
+    if (chosen.length) return chosen;
+  }
+  const hearts = heartPhotoKeys();
+  return hearts.length ? hearts : all;
+}
+function activePhotoPool() {
+  const keys = new Set(effectivePhotoKeys());
+  return photos.filter(p => keys.has(photoKey(p)));
+}
+
 function showRandomPhoto() {
   if (!photos.length) {
     showToast("树上还没挂照片 · 把照片放进项目目录或打开「回忆」上传吧", 3200);
     return;
   }
-  const pool = photos.length > 1 ? photos.filter(p => p.id !== lastShownPhotoId) : photos;
-  const rec = pool[Math.floor(Math.random() * pool.length)];
+  const pool = activePhotoPool();
+  if (!pool.length) {
+    showToast("图片设置里还没有可展示的照片", 2600);
+    return;
+  }
+  let rec;
+  if (photoSettings.mode === "ordered") {
+    const lastIdx = pool.findIndex(p => p.id === lastShownPhotoId);
+    rec = pool[(lastIdx + 1) % pool.length];
+  } else {
+    const candidates = pool.length > 1 ? pool.filter(p => p.id !== lastShownPhotoId) : pool;
+    rec = candidates[Math.floor(Math.random() * candidates.length)];
+  }
   lastShownPhotoId = rec.id;
   closeMemory();
+  closePhotoSettings();
   openViewer(rec);
 }
 function watchVPulse() {
@@ -1198,21 +1266,134 @@ function renderMemory() {
 }
 bus.on("photo:added", renderMemory);
 bus.on("photo:removed", renderMemory);
+bus.on("photo:added", renderPhotoSettings);
+bus.on("photo:removed", renderPhotoSettings);
 renderMemory();
 
 function openMemory() {
+  closePhotoSettings();
   els.memoryPanel.classList.add("is-open");
   els.memoryScrim.classList.add("is-open");
   root.classList.add("panel-open");
 }
 function closeMemory() {
   els.memoryPanel.classList.remove("is-open");
-  els.memoryScrim.classList.remove("is-open");
-  root.classList.remove("panel-open");
+  if (!els.photoSettingsPanel.classList.contains("is-open")) {
+    els.memoryScrim.classList.remove("is-open");
+    root.classList.remove("panel-open");
+  }
 }
 els.memoryBtn.addEventListener("click", openMemory);
 els.memoryClose.addEventListener("click", closeMemory);
-els.memoryScrim.addEventListener("click", closeMemory);
+els.memoryScrim.addEventListener("click", () => { closeMemory(); closePhotoSettings(); });
+
+/* ---- 图片设置面板：选择比耶弹出的图片集合 + 随机 / 顺序 ---- */
+function renderPhotoSettings() {
+  const selectedSet = new Set(effectivePhotoKeys());
+  const mode = photoSettings.mode === "ordered" ? "ordered" : "random";
+
+  els.photoSettingsPanel.querySelectorAll(".mode-switch__btn").forEach((btn) => {
+    const active = btn.dataset.mode === mode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  els.photoModeHint.textContent = mode === "ordered"
+    ? "每次比耶，按列表顺序依次弹出下一张。"
+    : "每次比耶，从选中的照片里随机弹出一张（不会连着重复）。";
+  els.photoSelectedCount.textContent = String(selectedSet.size).padStart(2, "0");
+
+  els.photoSettingsList.innerHTML = "";
+  photos.forEach((rec) => {
+    const key = photoKey(rec);
+    const checked = selectedSet.has(key);
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "settings-card" + (checked ? " is-checked" : "");
+    card.setAttribute("aria-pressed", String(checked));
+    card.title = checked ? "点击取消展示" : "点击加入展示";
+    card.setAttribute("aria-label", `${checked ? "已选中" : "未选中"}：${rec.caption}`);
+
+    const img = document.createElement("img");
+    img.src = rec.src;
+    img.alt = rec.caption;
+    img.loading = "lazy";
+    card.appendChild(img);
+
+    const title = document.createElement("span");
+    title.className = "settings-card__title";
+    title.textContent = rec.caption;
+    card.appendChild(title);
+
+    const check = document.createElement("span");
+    check.className = "settings-card__check";
+    check.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.2 4.2L19 7"/></svg>';
+    card.appendChild(check);
+
+    card.addEventListener("click", () => togglePhotoSelection(key));
+    els.photoSettingsList.appendChild(card);
+  });
+}
+
+function togglePhotoSelection(key) {
+  const set = new Set(effectivePhotoKeys());
+  if (set.has(key)) {
+    if (set.size <= 1) {
+      showToast("至少保留一张要展示的照片");
+      return;
+    }
+    set.delete(key);
+  } else {
+    set.add(key);
+  }
+  photoSettings.selected = photos.map(photoKey).filter(k => set.has(k));
+  savePhotoSettings();
+  renderPhotoSettings();
+}
+
+function openPhotoSettings() {
+  closeMemory();
+  renderPhotoSettings();
+  els.photoSettingsPanel.classList.add("is-open");
+  els.memoryScrim.classList.add("is-open");
+  root.classList.add("panel-open");
+}
+function closePhotoSettings() {
+  els.photoSettingsPanel.classList.remove("is-open");
+  if (!els.memoryPanel.classList.contains("is-open")) {
+    els.memoryScrim.classList.remove("is-open");
+    root.classList.remove("panel-open");
+  }
+}
+
+els.photoSettingsBtn.addEventListener("click", () => {
+  if (els.photoSettingsPanel.classList.contains("is-open")) closePhotoSettings();
+  else openPhotoSettings();
+});
+els.photoSettingsClose.addEventListener("click", closePhotoSettings);
+els.photoSettingsPanel.querySelectorAll(".mode-switch__btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    photoSettings.mode = btn.dataset.mode === "ordered" ? "ordered" : "random";
+    savePhotoSettings();
+    renderPhotoSettings();
+  });
+});
+els.photoSelectAll.addEventListener("click", () => {
+  photoSettings.selected = photos.map(photoKey);
+  savePhotoSettings();
+  renderPhotoSettings();
+});
+els.photoSelectHearts.addEventListener("click", () => {
+  if (!heartPhotoKeys().length) {
+    showToast("还没找到比心照片 · 请把 heart-01 / 02 / 03 放进照片目录");
+    return;
+  }
+  photoSettings.selected = null;
+  photoSettings.mode = "random";
+  savePhotoSettings();
+  renderPhotoSettings();
+  showToast("已恢复默认：随机展示比心三张 ✦");
+});
+renderPhotoSettings();
 
 /** 批量添加图片文件 */
 function addFiles(files) {
@@ -1566,6 +1747,7 @@ document.addEventListener("keydown", (e) => {
   if (els.dedicationEditor.classList.contains("is-open")) closeDedicationEditor();
   else if (viewerState.open) closeViewer();
   else if (els.memoryPanel.classList.contains("is-open")) closeMemory();
+  else if (els.photoSettingsPanel.classList.contains("is-open")) closePhotoSettings();
   else if (learnConfig.previewMode) exitCinema();
 });
 
