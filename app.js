@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224t";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224u";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -18,6 +18,7 @@ const els = {
   loadStatus: $("load-status"),
   loadStatusText: $("load-status-text"),
   cameraPanel: $("camera-panel"),
+  cameraReveal: $("camera-reveal"),
   cameraClose: $("camera-close"),
   cameraToggle: $("camera-toggle"),
   webcam: $("webcam"),
@@ -1338,8 +1339,7 @@ function enterExperience(withCamera) {
   bootScene();
   loadLocalPhotos();          // 根目录图片自动上树（无需手动删默认图/上传）
   root.classList.toggle("is-live", withCamera);
-  els.cameraPanel.classList.toggle("is-visible", withCamera);
-  els.cameraPanel.classList.toggle("is-collapsed", !withCamera);
+  // 摄像头小窗默认隐藏，由右下角「展示摄像头区域」按钮或顶栏摄像头按钮展开
   setTimeout(() => { els.intro.style.display = "none"; }, 1000);
   // 等开场动画播完再弹新手引导，避免盖住粒子开场
   if (window.__treeOpeningDone) showWelcomeOnce();
@@ -1426,15 +1426,29 @@ els.startDemo.addEventListener("click", () => {
   showToast("漫游模式 · 拖拽旋转，滚轮缩放，也可上传照片", 4200);
 });
 
-els.cameraToggle.addEventListener("click", () => {
-  if (stream) {
-    els.cameraPanel.classList.toggle("is-visible");
-  } else {
+function setCameraPanel(open) {
+  els.cameraPanel.classList.toggle("is-visible", open);
+  els.cameraPanel.classList.toggle("is-collapsed", !open);
+  els.cameraReveal.classList.toggle("is-hidden", open);
+  els.cameraReveal.setAttribute("aria-expanded", String(open));
+}
+els.cameraReveal.addEventListener("click", () => {
+  setCameraPanel(true);
+  if (!stream) {
     setStatus(workerReady ? "手势识别已就绪 · 正在开启摄像头…" : "手势模型加载中…", workerReady ? "ready" : "");
     startCamera();
   }
 });
-els.cameraClose.addEventListener("click", () => els.cameraPanel.classList.remove("is-visible"));
+els.cameraToggle.addEventListener("click", () => {
+  if (stream) {
+    setCameraPanel(!els.cameraPanel.classList.contains("is-visible"));
+  } else {
+    setCameraPanel(true);
+    setStatus(workerReady ? "手势识别已就绪 · 正在开启摄像头…" : "手势模型加载中…", workerReady ? "ready" : "");
+    startCamera();
+  }
+});
+els.cameraClose.addEventListener("click", () => setCameraPanel(false));
 
 // 手势训练师：初始化面板 + 顶栏入口
 initTrainer();
