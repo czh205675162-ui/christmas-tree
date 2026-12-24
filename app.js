@@ -1,8 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224n";
-import { HandLandmarker, FilesetResolver } from "./vendor/mediapipe/vision_bundle.mjs";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224o";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -72,16 +71,22 @@ const els = {
 };
 
 /* --------------------- 状态 --------------------- */
-let handLandmarker = null;
+// 手部识别放在 Web Worker 中执行，避免同步推理阻塞主线程渲染造成掉帧
+let handWorker = null;
+let workerReady = false;
+let workerInitResolve = null;
+let workerInitReject = null;
+let detectBusy = false;      // 单帧背压：上一帧结果回来前不派发新帧
+let detectSeq = 0;
+let lastWorkerTs = 0;
 let modelResolve;
 const modelReady = new Promise((res) => { modelResolve = res; });
 let modelOk = false;
 let stream = null;
 let loopRunning = false;
 let lastVideoTime = -1;
-// 检测循环节流：MediaPipe 推理是主线程同步调用，每帧跑会和 Three.js 渲染抢 CPU 造成掉帧；
-// 手势控制不需要 60Hz 输入，降到 ~25Hz 肉眼无差别，却能把主线程还给渲染循环
-const DETECT_INTERVAL_MS = 40;
+// 检测循环节流：推理已移到 Worker，主线程只做抓帧派发；30Hz 采样配合渲染层弹簧插值更跟手
+const DETECT_INTERVAL_MS = 33;
 let lastDetectAt = 0;
 // HUD DOM 刷新节流：文字/进度条/class 切换按 10Hz 更新足够，减少每帧样式重算
 const HUD_INTERVAL_MS = 100;
@@ -109,6 +114,7 @@ let lastWishIndex = -1;
 
 // 手势平滑 / 手掌旋转追踪
 let smoothOpenness = 0;
+let lastOpennessAt = 0;
 let smoothScale = 1;
 let lastPalmAngle = null;
 let lastPalmAngleTime = 0;
@@ -311,49 +317,29 @@ function setStatus(text, kind = "") {
   els.loadStatus.classList.toggle("is-error", kind === "error");
 }
 
-// GPU delegate 在部分机器上（硬件加速关闭 / 驱动异常 / 远程桌面）会长时间无响应，
-// 超时后放弃 GPU 直接回退 CPU，避免一直卡在「正在准备手势识别…」
-const GPU_INIT_TIMEOUT_MS = 6000;
-
 async function loadHandModel() {
   const t0 = performance.now();
   const lap = (label) => console.info(`[model] ${label} +${Math.round(performance.now() - t0)}ms`);
   lap("开始加载手势模型");
   setStatus("正在准备手势识别…");
-  const opts = (delegate) => ({
-    baseOptions: { modelAssetPath: "./hand_landmarker.task", delegate },
-    numHands: 2,
-    runningMode: "VIDEO",
-    minHandDetectionConfidence: 0.55,
-    minHandPresenceConfidence: 0.55,
-    minTrackingConfidence: 0.5,
-  });
   try {
-    // 本地 WASM 目录；自动探测 SIMD 支持并加载对应文件
-    const vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
-    lap("WASM 文件集就绪");
-    try {
-      let timer;
-      const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`GPU 初始化超时（${GPU_INIT_TIMEOUT_MS}ms）`)), GPU_INIT_TIMEOUT_MS);
-      });
-      try {
-        handLandmarker = await Promise.race([
-          HandLandmarker.createFromOptions(vision, opts("GPU")),
-          timeout,
-        ]);
-      } finally {
-        clearTimeout(timer);
+    handWorker = new Worker(new URL("./gesture-worker.js", import.meta.url));
+    handWorker.addEventListener("message", onWorkerMessage);
+    handWorker.addEventListener("error", (ev) => {
+      console.error("手势识别 Worker 异常", ev.message || ev);
+      detectBusy = false;
+      if (workerInitReject) {
+        const rej = workerInitReject;
+        workerInitResolve = workerInitReject = null;
+        rej(new Error(ev.message || "Worker 运行异常"));
       }
-      lap("GPU 推理就绪");
-    } catch (e) {
-      console.warn("GPU 推理不可用，回退 CPU：", e);
-      setStatus("GPU 初始化较慢，正在切换 CPU 推理…");
-      // GPU 失败后需要重新获取 wasm 文件集，否则 GPU 上下文可能已污染
-      const visionCpu = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
-      handLandmarker = await HandLandmarker.createFromOptions(visionCpu, opts("CPU"));
-      lap("CPU 推理就绪");
-    }
+    });
+    await new Promise((resolve, reject) => {
+      workerInitResolve = resolve;
+      workerInitReject = reject;
+    });
+    workerReady = true;
+    lap("Worker 推理就绪");
     modelOk = true;
     setStatus("手势识别已就绪", "ready");
   } catch (err) {
@@ -364,6 +350,51 @@ async function loadHandModel() {
   } finally {
     modelResolve?.(modelOk);
   }
+}
+
+/** Worker 消息：初始化进度 / 识别结果 */
+function onWorkerMessage(ev) {
+  const msg = ev.data || {};
+  if (msg.type === "progress") {
+    if (msg.stage === "cpu-fallback") setStatus("GPU 初始化较慢，正在切换 CPU 推理…");
+    return;
+  }
+  if (msg.type === "ready") {
+    const res = workerInitResolve;
+    workerInitResolve = workerInitReject = null;
+    res?.();
+    return;
+  }
+  if (msg.type === "init-error") {
+    const rej = workerInitReject;
+    workerInitResolve = workerInitReject = null;
+    rej?.(new Error(msg.message || "手势模型初始化失败"));
+    return;
+  }
+  if (msg.type === "frame-error") {
+    detectBusy = false;
+    return;
+  }
+  if (msg.type === "result") {
+    detectBusy = false;
+    handleDetectionResult(msg.landmarks || []);
+  }
+}
+
+function handleDetectionResult(rawLandmarks) {
+  const t = performance.now();
+  const landmarks = updateGesture({ landmarks: rawLandmarks });
+
+  // —— 机器学习识别：对主导手提取特征 → 预测 → 可选接管 ——
+  const learnLm = currentLandmarks[leadHandIdx] || currentLandmarks[0];
+  recognize(learnLm || null);
+  applyTakeover();
+
+  drawOverlay(landmarks);
+  drawTrail();
+  updateHUD();
+  watchOkPulse();
+  updateTrainer(t);
 }
 loadHandModel();
 
@@ -504,7 +535,10 @@ function updateGesture(results) {
   gesture.handPresent = list.length > 0;
 
   if (list.length === 0) {
-    smoothOpenness += (0 - smoothOpenness) * 0.2;
+    const tNo = now();
+    const dtNo = clamp((tNo - lastOpennessAt) / 1000, 0.008, 0.2);
+    lastOpennessAt = tNo;
+    smoothOpenness += (0 - smoothOpenness) * (1 - Math.exp(-dtNo / 0.07));
     smoothScale += (1 - smoothScale) * 0.15;
     smoothSpin += (0 - smoothSpin) * 0.2;
     gesture.openness = smoothOpenness;
@@ -531,9 +565,13 @@ function updateGesture(results) {
   const hs = list.map((lm, i) => classifyHand(lm, i));
   for (let i = hs.length; i < 2; i++) { pinchStates[i] = false; pointStates[i] = false; okStates[i] = false; }
 
-  // 平滑张合度与缩放，消除识别抖动
+  // 平滑张合度与缩放，消除识别抖动（按真实间隔做时间常数平滑，与识别帧率无关，
+  // 响应更快且不会因为采样间隔不均产生台阶感）
   const rawOpenness = hs.reduce((s, h) => s + h.openness, 0) / hs.length;
-  smoothOpenness += (rawOpenness - smoothOpenness) * 0.32;
+  const tOpen = now();
+  const dtOpen = clamp((tOpen - lastOpennessAt) / 1000, 0.008, 0.2);
+  lastOpennessAt = tOpen;
+  smoothOpenness += (rawOpenness - smoothOpenness) * (1 - Math.exp(-dtOpen / 0.065));
   gesture.openness = smoothOpenness;
   const okNow = hs.some(h => h.ok);
   gesture.pinch = hs.some(h => h.pinch) && !okNow;
@@ -1264,11 +1302,11 @@ async function startCamera() {
       });
       mediaPromise.catch(() => {});   // 模型等待期间先吞掉，后面 await 时再处理
 
-      if (!handLandmarker) {
+      if (!workerReady) {
         els.startLabel.textContent = "模型加载中…";
         setStatus("手势模型加载中，请稍候…");
         const ok = await modelReady;
-        if (!ok || !handLandmarker) {
+        if (!ok || !workerReady) {
           mediaPromise.then((m) => m.getTracks().forEach((t) => t.stop())).catch(() => {});
           els.startLabel.textContent = "开启摄像头";
           setStatus("手势模型加载失败 · 请刷新重试或使用无摄像头漫游", "error");
@@ -1314,7 +1352,7 @@ els.cameraToggle.addEventListener("click", () => {
   if (stream) {
     els.cameraPanel.classList.toggle("is-visible");
   } else {
-    setStatus(handLandmarker ? "手势识别已就绪 · 正在开启摄像头…" : "手势模型加载中…", handLandmarker ? "ready" : "");
+    setStatus(workerReady ? "手势识别已就绪 · 正在开启摄像头…" : "手势模型加载中…", workerReady ? "ready" : "");
     startCamera();
   }
 });
@@ -1350,41 +1388,31 @@ document.addEventListener("fullscreenchange", () => {
 });
 
 /* ============================================================
-   十、检测循环
+   十、检测循环：只负责抓帧派发给 Worker，识别结果异步回来
    ============================================================ */
 function startLoop() {
   if (loopRunning) return;
   loopRunning = true;
 
-  function frame(t) {
+  function frame() {
     requestAnimationFrame(frame);
-    if (!stream || !handLandmarker || els.webcam.readyState < 2) return;
+    if (!stream || !workerReady || detectBusy || els.webcam.readyState < 2) return;
     if (els.webcam.currentTime === lastVideoTime) return;
     const nowMs = performance.now();
     if (nowMs - lastDetectAt < DETECT_INTERVAL_MS) return;
     lastDetectAt = nowMs;
     lastVideoTime = els.webcam.currentTime;
 
-    let results;
-    try {
-      results = handLandmarker.detectForVideo(els.webcam, t);
-    } catch (e) {
-      console.error("detectForVideo", e);
-      return;
-    }
-
-    const landmarks = updateGesture(results);
-
-    // —— 机器学习识别：对主导手提取特征 → 预测 → 可选接管 ——
-    const learnLm = currentLandmarks[leadHandIdx] || currentLandmarks[0];
-    recognize(learnLm || null);
-    applyTakeover();
-
-    drawOverlay(landmarks);
-    drawTrail();
-    updateHUD();
-    watchOkPulse();
-    updateTrainer(t);
+    detectBusy = true;
+    const id = ++detectSeq;
+    const ts = Math.max(Math.round(nowMs), lastWorkerTs + 1);
+    lastWorkerTs = ts;
+    createImageBitmap(els.webcam).then((bitmap) => {
+      handWorker.postMessage({ type: "frame", id, bitmap, timestamp: ts }, [bitmap]);
+    }).catch((e) => {
+      detectBusy = false;
+      console.error("createImageBitmap", e);
+    });
   }
   requestAnimationFrame(frame);
 }

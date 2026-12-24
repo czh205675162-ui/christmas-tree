@@ -772,9 +772,24 @@ function finishOpening() {
    五、主循环
    ============================================================ */
 let spreadCur = 0;
+let spreadTarget = 0;
+let spreadVel = 0;
 let scaleCur = 1;
 let spinCur = 0;   // 手掌旋转驱动的角速度
 let fadeCur = 1;   // 整体淡出：1=完整显示，≈0=隐去（OK文案时）
+
+/** 临界阻尼平滑（SmoothDamp）：输出值与其速度都连续，无过冲，与帧率无关。
+    让 25Hz 的手势采样在 60fps 渲染里呈现连续的速度曲线，绽放/收缩不再有台阶感 */
+function smoothDamp(cur, target, vel, smoothTime, dt) {
+  const omega = 2 / smoothTime;
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+  const change = cur - target;
+  const temp = (vel + omega * change) * dt;
+  const out = target + (change + temp) * exp;
+  if ((target - cur > 0) === (out > target)) return [target, 0];
+  return [out, (vel - omega * temp) * exp];
+}
 
 /* ---- 自适应渲染分辨率：卡时自动降、流畅时逐步恢复 ----
    MAX_DPR 封顶 1.5：28000 个加法混合粒子在 2x 高分屏上填充率过高，是掉帧主因之一 */
@@ -847,12 +862,16 @@ function step(rawDt, time) {
     }
   }
 
-  // 手势 → 形态
+  // 手势 → 形态：先短低通抹平 25Hz 识别采样的台阶，再用临界阻尼弹簧在每帧积分，
+  // 绽放/收缩速度连续、无过冲，手感跟手且全程丝滑
   let target = smoothstep(0.16, 0.82, gesture.openness);
   if (!gesture.handPresent) target = 0;
   if (gesture.pinch) target = Math.max(target, 0.9);   // 捏合：保持散开
   if (gesture.ok) target = 1;                          // OK：粒子彻底四散
-  spreadCur += (target - spreadCur) * (1 - Math.exp(-dt * 4.2));
+  spreadTarget += (target - spreadTarget) * (1 - Math.exp(-dt * 28));
+  const sd = smoothDamp(spreadCur, spreadTarget, spreadVel, 0.16, dt);
+  spreadCur = sd[0];
+  spreadVel = sd[1];
 
   // 整体淡出：OK 文案展示期间粒子几乎隐去，让文案成为绝对主角
   let fadeTarget = 1;
