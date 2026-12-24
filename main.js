@@ -436,11 +436,11 @@ function createPhotoObject(rec) {
   const tex = frameTexture(rec.src, rec.caption);
   const group = new THREE.Group();
   const plane = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.45, 1.8),
+    new THREE.PlaneGeometry(0.82, 1.02),
     new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, toneMapped: false })
   );
   const halo = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.3, 3.6),
+    new THREE.PlaneGeometry(1.9, 2.1),
     new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
   );
   halo.position.z = -0.05;
