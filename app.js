@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224s";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224t";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -954,7 +954,6 @@ function updateHUD(force = false) {
   }
   if (gesture.handPresent !== hudCache.handPresent) {
     els.cameraPanel.classList.toggle("is-tracking", gesture.handPresent);
-    els.videoPlaceholder.style.opacity = gesture.handPresent ? "0" : "1";
     hudCache.handPresent = gesture.handPresent;
   }
 }
@@ -1398,6 +1397,15 @@ async function startCamera() {
       els.overlay.width = els.webcam.videoWidth || 1280;
       els.overlay.height = els.webcam.videoHeight || 720;
       els.webcam.classList.add("is-playing");
+      els.videoPlaceholder.style.opacity = "0";   // 画面已就绪，不再用「等待画面」遮挡预览
+      // 支持的摄像头尽量开启连续自动曝光，暗光下由硬件先提亮
+      try {
+        const track = stream.getVideoTracks()[0];
+        const caps = track.getCapabilities ? track.getCapabilities() : {};
+        if (caps.exposureMode && caps.exposureMode.includes("continuous")) {
+          track.applyConstraints({ advanced: [{ exposureMode: "continuous" }] }).catch(() => {});
+        }
+      } catch (e) { /* 设备不支持则忽略，由画面增益提亮 */ }
       lastVideoTime = -1;
       enterExperience(true);
       startLoop();
@@ -1460,9 +1468,42 @@ document.addEventListener("fullscreenchange", () => {
 /* ============================================================
    十、检测循环：只负责抓帧派发给 Worker，识别结果异步回来
    ============================================================ */
+// 摄像头增强：预览画面用 CSS 提亮；送给模型的帧则按环境亮度自适应增益，
+// 暗光下自动拉亮并略增对比度，避免手部轮廓过暗导致漏识别。
+const lumaCanvas = document.createElement("canvas");
+lumaCanvas.width = 32;
+lumaCanvas.height = 24;
+const lumaCtx = lumaCanvas.getContext("2d", { willReadFrequently: true });
+const detectCanvas = document.createElement("canvas");
+const detectCtx = detectCanvas.getContext("2d");
+let lightGain = 1.5;
+let lightContrast = 1.15;
+let lastLumaAt = 0;
+
+function updateCameraEnhance(nowMs, force = false) {
+  if (!force && nowMs - lastLumaAt < 600) return;
+  lastLumaAt = nowMs;
+  try {
+    if (els.webcam.readyState >= 2) {
+      lumaCtx.drawImage(els.webcam, 0, 0, 32, 24);
+      const d = lumaCtx.getImageData(0, 0, 32, 24).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const avg = sum / (d.length / 4);
+      // 目标把画面平均亮度拉到约 105/255；光线充足时不压暗
+      const targetGain = clamp(105 / Math.max(avg, 8), 1, 3.2);
+      lightGain += (targetGain - lightGain) * 0.45;
+      const targetContrast = clamp(1.08 + (lightGain - 1) * 0.12, 1.08, 1.35);
+      lightContrast += (targetContrast - lightContrast) * 0.45;
+    }
+  } catch (e) { /* 采样失败时沿用旧增益 */ }
+  els.webcam.style.filter = `brightness(${lightGain.toFixed(2)}) contrast(${lightContrast.toFixed(2)}) saturate(0.95)`;
+}
+
 function startLoop() {
   if (loopRunning) return;
   loopRunning = true;
+  updateCameraEnhance(performance.now(), true);
 
   function frame() {
     requestAnimationFrame(frame);
@@ -1473,11 +1514,23 @@ function startLoop() {
     lastDetectAt = nowMs;
     lastVideoTime = els.webcam.currentTime;
 
+    const vw = els.webcam.videoWidth;
+    const vh = els.webcam.videoHeight;
+    if (!vw || !vh) return;
+    updateCameraEnhance(nowMs);
+
     detectBusy = true;
     const id = ++detectSeq;
     const ts = Math.max(Math.round(nowMs), lastWorkerTs + 1);
     lastWorkerTs = ts;
-    createImageBitmap(els.webcam).then((bitmap) => {
+    if (detectCanvas.width !== vw || detectCanvas.height !== vh) {
+      detectCanvas.width = vw;
+      detectCanvas.height = vh;
+    }
+    detectCtx.filter = `brightness(${lightGain.toFixed(2)}) contrast(${lightContrast.toFixed(2)})`;
+    detectCtx.drawImage(els.webcam, 0, 0, vw, vh);
+    detectCtx.filter = "none";
+    createImageBitmap(detectCanvas).then((bitmap) => {
       handWorker.postMessage({ type: "frame", id, bitmap, timestamp: ts }, [bitmap]);
     }).catch((e) => {
       detectBusy = false;
