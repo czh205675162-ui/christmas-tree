@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224m";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224n";
 import { HandLandmarker, FilesetResolver } from "./vendor/mediapipe/vision_bundle.mjs";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
@@ -1154,11 +1154,18 @@ els.textAdd.addEventListener("click", () => {
    ============================================================ */
 function hideIntro() { els.intro.classList.add("is-leaving"); }
 
-// 入场卡片等粒子树开场（星星弹跳 → 带出圣诞树）结束后再淡入
 function revealIntro() { els.intro.classList.remove("is-awaiting-opening"); }
-window.addEventListener("xmas:opening-reveal", revealIntro);
-if (window.__treeOpeningDone) revealIntro();
-setTimeout(revealIntro, 9000);
+
+// 等开场粒子树出现后再自动开启摄像头识别手势；成功则直接进入体验，失败才回到入场卡片
+let autoCameraStarted = false;
+function startCameraAfterOpening() {
+  if (autoCameraStarted) return;
+  autoCameraStarted = true;
+  startCamera();
+}
+window.addEventListener("xmas:opening-reveal", startCameraAfterOpening);
+if (window.__treeOpeningDone) startCameraAfterOpening();
+setTimeout(startCameraAfterOpening, 10000);   // 兜底：开场事件异常时仍会启动
 
 // 自动把项目目录里的图片挂到树上：静态部署读构建时生成的 photos.json，
 // 本地 server 没有该文件时回退 /api/photos 实时扫描。
@@ -1399,6 +1406,5 @@ document.addEventListener("keydown", (e) => {
 
 console.log("✅ 全部交互已绑定");
 
-// 页面打开即启动 3D 场景（开场在后台播放），同时自动开启摄像头并开始手势识别
+// 页面打开即启动 3D 场景播放开场；开场结束后由 startCameraAfterOpening 自动开启摄像头识别手势
 bootScene();
-startCamera();
