@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224q";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224r";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -151,6 +151,7 @@ function resetGestureState() {
   smoothSpin = 0;
   smoothOpenness = 0;
   tapSamples.length = 0;
+  tapWasLeading = false;
   resetRecognition();           // 清 ML 侧预测/保持/边沿
   showToast("识别状态已重置 · 请重新摆手势", 1500);
 }
@@ -512,11 +513,15 @@ function classifyHand(lm, handIdx) {
   while (diff < -Math.PI) diff += Math.PI * 2;
   const palmAngle = angleH + diff * 0.5;
 
+  const indexDominant = idx > 0.4 && idx >= othersMax - 0.05;
+
   return {
     openness, pinch, point, ok, indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
-    // 指尖相对手掌的深度（越大越靠近镜头）与屏幕高度，用于识别「轻点」
-    tipDepth: ((Number.isFinite(lm[0].z) ? lm[0].z : 0) - (Number.isFinite(lm[8].z) ? lm[8].z : 0)) / scale,
-    tipY: lm[8].y,
+    indexDominant,
+    // 食指尖相对手腕的位置（以掌长为单位，与离镜头远近无关），用于识别「弹指/轻点」
+    tipRelX: (lm[8].x - lm[0].x) / scale,
+    tipRelY: (lm[8].y - lm[0].y) / scale,
+    tipRelZ: ((Number.isFinite(lm[8].z) ? lm[8].z : 0) - (Number.isFinite(lm[0].z) ? lm[0].z : 0)) / scale, // 负值=更靠近镜头
     palm: { x: cx, y: cy },
     pinchPoint: { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 },
     index: { x: lm[8].x, y: lm[8].y },
@@ -524,23 +529,49 @@ function classifyHand(lm, handIdx) {
   };
 }
 
-// 食指轻点翻照片：记录指向手最近 220ms 的指尖深度/高度采样
+// 食指弹一下 / 轻点翻照片：跟踪食指尖相对手腕的位移（以掌长为单位，不受离镜头远近影响）。
+// 不再要求整个弹动过程都保持严格「指向」姿态——手指弹下去时严格指向判定会短暂失效，
+// 只要食指仍是主导伸出的手指就持续采样，因此「弹一下」能稳定命中。
 const tapSamples = [];
 let tapCooldownUntil = 0;
-function updateFingerTap(hand, pointing, tNow) {
-  if (!pointing) { tapSamples.length = 0; return false; }
-  tapSamples.push({ t: tNow, depth: hand.tipDepth, y: hand.tipY });
-  while (tapSamples.length && tNow - tapSamples[0].t > 220) tapSamples.shift();
-  if (tNow < tapCooldownUntil || tapSamples.length < 2) return false;
-  const prev = tapSamples[0], cur = tapSamples[tapSamples.length - 1];
-  const dDepth = cur.depth - prev.depth;
-  const dY = cur.y - prev.y;
-  // 指尖快速向镜头前戳，或明显向下轻点（都限制在 220ms 窗口内，避免慢速移动误触）
-  const poke = dDepth > 0.5;
-  const dip = dY > 0.085 && dDepth > 0.15;
-  if (poke || dip) {
-    tapCooldownUntil = tNow + 1400;
+let tapWasLeading = false;
+let tapArmedUntil = 0;
+const TAP_WINDOW_MS = 260;
+const TAP_FLICK_PLANAR = 0.5;   // 260ms 内指尖在画面内相对手掌快速移动超过 0.5 个掌长
+const TAP_FLICK_TOTAL = 0.55;   // 含朝镜头方向（z）的快速弹动
+const TAP_COOLDOWN_MS = 1200;
+
+function updateFingerTap(hand, tNow, blockTap) {
+  const leading = !blockTap && hand.indexDominant && hand.indexBend > 105;
+  if (!leading) {
     tapSamples.length = 0;
+    tapWasLeading = false;
+    return false;
+  }
+  if (!tapWasLeading) {
+    tapWasLeading = true;
+    tapSamples.length = 0;
+    tapArmedUntil = tNow + 120;   // 忽略「伸出食指」本身的起始动作
+  }
+  tapSamples.push({ t: tNow, x: hand.tipRelX, y: hand.tipRelY, z: hand.tipRelZ });
+  while (tapSamples.length && tNow - tapSamples[0].t > TAP_WINDOW_MS) tapSamples.shift();
+  if (tNow < tapCooldownUntil || tNow < tapArmedUntil || tapSamples.length < 2) return false;
+
+  let planar = 0, total = 0;
+  for (let i = 0; i < tapSamples.length; i++) {
+    for (let j = i + 1; j < tapSamples.length; j++) {
+      const a = tapSamples[i], b = tapSamples[j];
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+      const p = Math.hypot(dx, dy);
+      if (p > planar) planar = p;
+      const s = Math.hypot(dx, dy, dz * 0.5);
+      if (s > total) total = s;
+    }
+  }
+  if (planar > TAP_FLICK_PLANAR || total > TAP_FLICK_TOTAL) {
+    tapCooldownUntil = tNow + TAP_COOLDOWN_MS;
+    tapSamples.length = 0;
+    tapWasLeading = false;   // 弹完再伸回食指时同样忽略起始动作
     return true;
   }
   return false;
@@ -578,6 +609,7 @@ function updateGesture(results) {
     okPrev = false;
     lastPalmAngle = null;
     tapSamples.length = 0;
+    tapWasLeading = false;
     pointStates[0] = pointStates[1] = false;
     pinchStates[0] = pinchStates[1] = false;
     okStates[0] = okStates[1] = false;
@@ -613,6 +645,7 @@ function updateGesture(results) {
 
   // 主导手：优先正在指向的，其次捏合的
   let pointerIdx = hs.findIndex(h => h.point);
+  if (pointerIdx < 0) pointerIdx = hs.findIndex(h => h.indexDominant);
   if (pointerIdx < 0) pointerIdx = hs.findIndex(h => h.pinch);
   if (pointerIdx < 0) pointerIdx = 0;
   leadHandIdx = pointerIdx;
@@ -625,7 +658,7 @@ function updateGesture(results) {
   // 比单用横轴更稳定；逐帧差分（处理 ±π 跨界）后做对称增益与快速平滑。
   const tNow = now();
   // 指向状态下快速前戳/下点 → 轻点触发一张随机回忆弹出
-  if (updateFingerTap(pointer, gesture.point, tNow)) gesture.tapPulse++;
+  if (updateFingerTap(pointer, tNow, okNow || gesture.pinch)) gesture.tapPulse++;
   const pa = pointer.palmAngle;
   let spinActive = false;
   if (lastPalmAngle !== null && tNow - lastPalmAngleTime < 100) {
@@ -1385,7 +1418,7 @@ async function startCamera() {
       lastVideoTime = -1;
       enterExperience(true);
       startLoop();
-      showToast("摄像头已开启 · 试试握拳、张开，伸食指轻点翻出一张回忆 ✦", 4200);
+      showToast("摄像头已开启 · 握拳、张开，伸食指弹一下翻出一张回忆 ✦", 4200);
     } catch (e) {
       handleCameraError(e);
     } finally {
