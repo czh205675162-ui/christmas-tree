@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224r";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224s";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -98,6 +98,7 @@ let trailCtx = els.trail.getContext("2d");
 const pinchStates = [false, false];
 const pointStates = [false, false];   // 指向迟滞状态，防止边界抖动
 const okStates = [false, false];      // OK 迟滞状态
+const vStates = [false, false];       // 比耶（V）迟滞状态
 // 迟滞「宽松保持」的最长时长：超过就强制过期清零。
 // 根因：宽松保持条件让旧手势赖着不走，以前只有「手移出画面」的无手分支才清零，
 // 所以切换手势必须把手移出去。现在超时自动过期，切换无需再移手。
@@ -105,6 +106,8 @@ const HYST_HOLD_MS = 140;
 const pinchSince = [0, 0];
 const pointSince = [0, 0];
 const okSince = [0, 0];
+const vSince = [0, 0];
+const V_HOLD_MS = 160;                // 比耶需稳定保持这么久才触发，避免握拳过渡时误弹照片
 let viewerState = { open: false, id: null, anim: null, capAnim: null, closeAnim: null };
 let viewerAutoCloseTimer = null;
 
@@ -121,6 +124,9 @@ let lastPalmAngleTime = 0;
 let smoothSpin = 0;
 let okPrev = false;          // 上一帧 OK 状态，用于边沿触发
 let okCooldownUntil = 0;     // OK 触发冷却
+let vPrev = false;           // 上一帧比耶状态
+let vHoldStart = 0;          // 比耶开始保持的时刻
+let vTriggered = false;      // 本次比耶是否已弹过照片
 let currentLandmarks = [];  // 当前帧手部关键点，供全屏追踪可视化使用
 let leadHandIdx = 0;        // 主导手索引（做「9」手势检测用）
 let trackingVisible = false; // 全屏手势骨架线默认隐藏（按 V 键可开启）
@@ -141,17 +147,19 @@ function resetGestureState() {
   pinchStates[0] = pinchStates[1] = false;
   pointStates[0] = pointStates[1] = false;
   okStates[0] = okStates[1] = false;
+  vStates[0] = vStates[1] = false;
   pinchSince[0] = pinchSince[1] = 0;
   pointSince[0] = pointSince[1] = 0;
   okSince[0] = okSince[1] = 0;
+  vSince[0] = vSince[1] = 0;
   okPrev = false;
   okCooldownUntil = 0;
   lastPalmAngle = null;
   lastPalmAngleTime = 0;
   smoothSpin = 0;
   smoothOpenness = 0;
-  tapSamples.length = 0;
-  tapWasLeading = false;
+  vPrev = false;
+  vTriggered = false;
   resetRecognition();           // 清 ML 侧预测/保持/边沿
   showToast("识别状态已重置 · 请重新摆手势", 1500);
 }
@@ -199,10 +207,14 @@ bus.on("ui:reset-gesture", () => {
   pinchStates[0] = pinchStates[1] = false;
   pointStates[0] = pointStates[1] = false;
   okStates[0] = okStates[1] = false;
+  vStates[0] = vStates[1] = false;
   pinchSince[0] = pinchSince[1] = 0;
   pointSince[0] = pointSince[1] = 0;
   okSince[0] = okSince[1] = 0;
+  vSince[0] = vSince[1] = 0;
   okPrev = false;
+  vPrev = false;
+  vTriggered = false;
   okCooldownUntil = 0;
   lastPalmAngle = null;
   lastPalmAngleTime = 0;
@@ -396,7 +408,7 @@ function handleDetectionResult(rawLandmarks) {
   drawTrail();
   updateHUD();
   watchOkPulse();
-  watchTapPulse();
+  watchVPulse();
   updateTrainer(t);
 }
 loadHandModel();
@@ -493,9 +505,20 @@ function classifyHand(lm, handIdx) {
   else if (wasPoint && tHand - pointSince[handIdx] > HYST_HOLD_MS) point = false;
   pointStates[handIdx] = point;
 
-  // 互斥：OK(心愿文案) 优先，抑制指向/捏合，避免一个手势同时触发多种效果。
-  if (ok) { point = false; pinch = false; }
+  // 比耶（V）：食指 + 中指伸出，无名指 + 小指弯曲 → 弹出一张随机回忆照片。
+  //   带迟滞：严格进入、宽松保持，避免手指微动时反复闪烁。
+  const wasV = vStates[handIdx];
+  const vStrict = exts[0] > 0.55 && exts[1] > 0.55 && exts[2] < 0.48 && exts[3] < 0.48;
+  const vLoose = exts[0] > 0.40 && exts[1] > 0.40 && exts[2] < 0.60 && exts[3] < 0.60;
+  let v = wasV ? vLoose : vStrict;
+  if (vStrict) vSince[handIdx] = tHand;
+  else if (wasV && tHand - vSince[handIdx] > HYST_HOLD_MS) v = false;
+
+  // 互斥：OK(心愿文案) 优先，其次比耶；抑制指向/捏合，避免一个手势同时触发多种效果。
+  if (ok) { point = false; pinch = false; v = false; }
+  if (v) { point = false; pinch = false; }
   okStates[handIdx] = ok;
+  vStates[handIdx] = v;
 
   const cx = (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5;
   const cy = (lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5;
@@ -513,68 +536,13 @@ function classifyHand(lm, handIdx) {
   while (diff < -Math.PI) diff += Math.PI * 2;
   const palmAngle = angleH + diff * 0.5;
 
-  const indexDominant = idx > 0.4 && idx >= othersMax - 0.05;
-
   return {
-    openness, pinch, point, ok, indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
-    indexDominant,
-    // 食指尖相对手腕的位置（以掌长为单位，与离镜头远近无关），用于识别「弹指/轻点」
-    tipRelX: (lm[8].x - lm[0].x) / scale,
-    tipRelY: (lm[8].y - lm[0].y) / scale,
-    tipRelZ: ((Number.isFinite(lm[8].z) ? lm[8].z : 0) - (Number.isFinite(lm[0].z) ? lm[0].z : 0)) / scale, // 负值=更靠近镜头
+    openness, pinch, point, ok, v, indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
     palm: { x: cx, y: cy },
     pinchPoint: { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 },
     index: { x: lm[8].x, y: lm[8].y },
     pip8: lm[6], mcp8: lm[5], dip8: lm[7], thumbTip: lm[4],
   };
-}
-
-// 食指弹一下 / 轻点翻照片：跟踪食指尖相对手腕的位移（以掌长为单位，不受离镜头远近影响）。
-// 不再要求整个弹动过程都保持严格「指向」姿态——手指弹下去时严格指向判定会短暂失效，
-// 只要食指仍是主导伸出的手指就持续采样，因此「弹一下」能稳定命中。
-const tapSamples = [];
-let tapCooldownUntil = 0;
-let tapWasLeading = false;
-let tapArmedUntil = 0;
-const TAP_WINDOW_MS = 260;
-const TAP_FLICK_PLANAR = 0.5;   // 260ms 内指尖在画面内相对手掌快速移动超过 0.5 个掌长
-const TAP_FLICK_TOTAL = 0.55;   // 含朝镜头方向（z）的快速弹动
-const TAP_COOLDOWN_MS = 1200;
-
-function updateFingerTap(hand, tNow, blockTap) {
-  const leading = !blockTap && hand.indexDominant && hand.indexBend > 105;
-  if (!leading) {
-    tapSamples.length = 0;
-    tapWasLeading = false;
-    return false;
-  }
-  if (!tapWasLeading) {
-    tapWasLeading = true;
-    tapSamples.length = 0;
-    tapArmedUntil = tNow + 120;   // 忽略「伸出食指」本身的起始动作
-  }
-  tapSamples.push({ t: tNow, x: hand.tipRelX, y: hand.tipRelY, z: hand.tipRelZ });
-  while (tapSamples.length && tNow - tapSamples[0].t > TAP_WINDOW_MS) tapSamples.shift();
-  if (tNow < tapCooldownUntil || tNow < tapArmedUntil || tapSamples.length < 2) return false;
-
-  let planar = 0, total = 0;
-  for (let i = 0; i < tapSamples.length; i++) {
-    for (let j = i + 1; j < tapSamples.length; j++) {
-      const a = tapSamples[i], b = tapSamples[j];
-      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-      const p = Math.hypot(dx, dy);
-      if (p > planar) planar = p;
-      const s = Math.hypot(dx, dy, dz * 0.5);
-      if (s > total) total = s;
-    }
-  }
-  if (planar > TAP_FLICK_PLANAR || total > TAP_FLICK_TOTAL) {
-    tapCooldownUntil = tNow + TAP_COOLDOWN_MS;
-    tapSamples.length = 0;
-    tapWasLeading = false;   // 弹完再伸回食指时同样忽略起始动作
-    return true;
-  }
-  return false;
 }
 
 function updateGesture(results) {
@@ -602,20 +570,23 @@ function updateGesture(results) {
     gesture.openness = smoothOpenness;
     gesture.pinch = false;
     gesture.point = false;
+    gesture.v = false;
     gesture.scale = smoothScale;
     gesture.spin = smoothSpin;
     gesture.spinActive = false;
     gesture.ok = false;
     okPrev = false;
+    vPrev = false;
+    vTriggered = false;
     lastPalmAngle = null;
-    tapSamples.length = 0;
-    tapWasLeading = false;
     pointStates[0] = pointStates[1] = false;
     pinchStates[0] = pinchStates[1] = false;
     okStates[0] = okStates[1] = false;
+    vStates[0] = vStates[1] = false;
     pointSince[0] = pointSince[1] = 0;
     pinchSince[0] = pinchSince[1] = 0;
     okSince[0] = okSince[1] = 0;
+    vSince[0] = vSince[1] = 0;
     gesture.pathActive = false;
     gesture.mode = "idle";
     renderDebug("未检测到手\n把手伸到摄像头前试试");
@@ -623,7 +594,7 @@ function updateGesture(results) {
   }
 
   const hs = list.map((lm, i) => classifyHand(lm, i));
-  for (let i = hs.length; i < 2; i++) { pinchStates[i] = false; pointStates[i] = false; okStates[i] = false; }
+  for (let i = hs.length; i < 2; i++) { pinchStates[i] = false; pointStates[i] = false; okStates[i] = false; vStates[i] = false; }
 
   // 平滑张合度与缩放，消除识别抖动（按真实间隔做时间常数平滑，与识别帧率无关，
   // 响应更快且不会因为采样间隔不均产生台阶感）
@@ -643,9 +614,22 @@ function updateGesture(results) {
   if (okNow && !okPrev) gesture.okPulse++;
   okPrev = okNow;
 
+  // 比耶（V）手势：稳定保持 V_HOLD_MS 后弹出一张随机回忆照片（握拳/张开切换的过渡帧不触发）
+  const vNow = hs.some(h => h.v) && !okNow;
+  gesture.v = vNow;
+  if (vNow) {
+    if (!vPrev) { vHoldStart = tOk; vTriggered = false; }
+    if (!vTriggered && tOk - vHoldStart >= V_HOLD_MS) {
+      vTriggered = true;
+      gesture.vPulse++;
+    }
+  } else if (vPrev) {
+    vTriggered = false;
+  }
+  vPrev = vNow;
+
   // 主导手：优先正在指向的，其次捏合的
   let pointerIdx = hs.findIndex(h => h.point);
-  if (pointerIdx < 0) pointerIdx = hs.findIndex(h => h.indexDominant);
   if (pointerIdx < 0) pointerIdx = hs.findIndex(h => h.pinch);
   if (pointerIdx < 0) pointerIdx = 0;
   leadHandIdx = pointerIdx;
@@ -657,8 +641,6 @@ function updateGesture(results) {
   // 用「手腕(0)→中指根(9)」主轴与「食指根(5)→小指根(17)」横轴的组合角，
   // 比单用横轴更稳定；逐帧差分（处理 ±π 跨界）后做对称增益与快速平滑。
   const tNow = now();
-  // 指向状态下快速前戳/下点 → 轻点触发一张随机回忆弹出
-  if (updateFingerTap(pointer, tNow, okNow || gesture.pinch)) gesture.tapPulse++;
   const pa = pointer.palmAngle;
   let spinActive = false;
   if (lastPalmAngle !== null && tNow - lastPalmAngleTime < 100) {
@@ -681,9 +663,9 @@ function updateGesture(results) {
     }
   }
   // 旋转与「食指主导」手势互斥：
-  //   伸食指 / 捏合 / OK 时，掌心角度的变化不该被当成「旋掌」，
+  //   伸食指 / 捏合 / OK / 比耶 时，掌心角度的变化不该被当成「旋掌」，
   //   避免「明明是伸食指却被识别成向右旋转」。
-  const indexLeading = gesture.point || gesture.pinch || gesture.ok;
+  const indexLeading = gesture.point || gesture.pinch || gesture.ok || gesture.v;
   if (indexLeading) { smoothSpin = 0; spinActive = false; }
   if (!spinActive) smoothSpin *= 0.94;
   lastPalmAngle = pa;
@@ -723,8 +705,9 @@ function updateGesture(results) {
   if (gesture.palmPath.length > 48) gesture.palmPath.shift();
   gesture.pathActive = gesture.palmPath.length > 3;
 
-  // 模式优先级：OK > 指向 > 捏合 > 旋转 > 握拳/张开
+  // 模式优先级：OK > 比耶 > 指向 > 捏合 > 旋转 > 握拳/张开
   gesture.mode = gesture.ok ? "ok"
+    : gesture.v ? "v"
     : gesture.point ? "point"
     : gesture.pinch ? "pinch"
     : gesture.spinActive ? "spin"
@@ -735,11 +718,10 @@ function updateGesture(results) {
     const fmt = (h, i) => `手${i} 指[${h.exts.map(e => e.toFixed(2)).join(" ")}] ` +
       `弯${h.indexBend.toFixed(0)}° 伸距${(h.indexReach || 0).toFixed(2)} ` +
       `圈${h.pinchRatio.toFixed(2)} ` +
-      `${h.point ? "●指" : "○"}${h.pinch ? "捏" : ""}${h.ok ? "OK" : ""} 张${h.openness.toFixed(2)}`;
+      `${h.point ? "●指" : "○"}${h.pinch ? "捏" : ""}${h.ok ? "OK" : ""}${h.v ? "比耶" : ""} 张${h.openness.toFixed(2)}`;
     const lines = hs.map(fmt);
-    lines.push(`→ 模式 ${gesture.mode}  指${gesture.point ? "✓" : "✗"} OK${gesture.ok ? "✓" : "✗"} 旋${gesture.spin.toFixed(2)}`);
-    lines.push(`OK: 中无小三指>0.52 + 拇指食指成圈`);
-    lines.push(`指: 弯>145° 伸距>1.22`);
+    lines.push(`→ 模式 ${gesture.mode}  指${gesture.point ? "✓" : "✗"} OK${gesture.ok ? "✓" : "✗"} V${gesture.v ? "✓" : "✗"} 旋${gesture.spin.toFixed(2)}`);
+    lines.push(`比耶: 食中指>0.55 + 无名小指<0.48`);
     renderDebug(lines.join("\n"));
   }
 
@@ -929,6 +911,7 @@ const HUD_LABELS = {
   spin: ["旋掌 · 转动", "顺 / 逆时针转动手掌，让树旋转"],
   point: ["指尖 · 牵引", "食指牵引星光，让光随笔尖流动"],
   ok: ["OK · 心愿", "星光四散，一句只给你的话"],
+  v: ["比耶 · 回忆", "比个 V，随机弹出一张回忆照片"],
 };
 
 function updateHUD(force = false) {
@@ -1070,9 +1053,9 @@ function watchOkPulse() {
 }
 
 /* ============================================================
-   六·六、食指轻点 —— 随机弹出一张树上的照片
+   六·六、比耶（V 手势）—— 随机弹出一张树上的照片
    ============================================================ */
-let lastTapPulse = 0;
+let lastVPulse = 0;
 let lastShownPhotoId = null;
 function showRandomPhoto() {
   if (!photos.length) {
@@ -1085,9 +1068,9 @@ function showRandomPhoto() {
   closeMemory();
   openViewer(rec);
 }
-function watchTapPulse() {
-  if (gesture.tapPulse !== lastTapPulse) {
-    lastTapPulse = gesture.tapPulse;
+function watchVPulse() {
+  if (gesture.vPulse !== lastVPulse) {
+    lastVPulse = gesture.vPulse;
     showRandomPhoto();
   }
 }
@@ -1418,7 +1401,7 @@ async function startCamera() {
       lastVideoTime = -1;
       enterExperience(true);
       startLoop();
-      showToast("摄像头已开启 · 握拳、张开，伸食指弹一下翻出一张回忆 ✦", 4200);
+      showToast("摄像头已开启 · 握拳、张开，比个耶弹出一张回忆 ✦", 4200);
     } catch (e) {
       handleCameraError(e);
     } finally {
