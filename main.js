@@ -14,6 +14,7 @@ let booted = false;
 let clock;
 let treeRoot;
 let treePoints, treeUniforms;
+let snowPoints, snowUniforms;
 let ringGroup;
 let heartGroup, heartLight, heartGlow;
 let photoObjects = [];
@@ -413,6 +414,95 @@ function buildStars() {
     sizeAttenuation: true, depthWrite: false, blending: THREE.AdditiveBlending,
     map: radialTexture("rgba(255,255,255,1)", "rgba(255,255,255,0.25)", "rgba(255,255,255,0)"),
   })));
+}
+
+/** 下雪特效：GPU 循环飘落，不占用主线程逐粒子更新 */
+const SNOW_VERT = `
+  attribute float aSize;
+  attribute float aPhase;
+  attribute float aSpeed;
+  attribute float aSway;
+  uniform float uTime;
+  uniform float uDpr;
+  uniform float uHeight;
+  uniform float uSpan;
+  varying float vAlpha;
+  void main() {
+    vec3 pos = position;
+    float fall = mod(pos.y + uTime * aSpeed, uSpan);
+    pos.y = uHeight - fall;
+    pos.x += sin(uTime * 0.45 + aPhase) * aSway;
+    pos.z += cos(uTime * 0.35 + aPhase * 1.3) * aSway * 0.6;
+    // 顶部入场与底部淡出，避免循环时突然出现或消失
+    float hNorm = fall / uSpan;
+    float edgeFade = smoothstep(0.0, 0.08, hNorm) * smoothstep(1.0, 0.9, hNorm);
+    vAlpha = (0.5 + 0.5 * sin(uTime * 1.8 + aPhase * 3.0)) * edgeFade;
+    vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+    // 离镜头太近的大雪花压一下尺寸，避免糊屏
+    float dist = max(-mv.z, 0.1);
+    float sizeFade = smoothstep(1.5, 5.0, dist);
+    gl_PointSize = aSize * uDpr * (72.0 / dist) * mix(0.35, 1.0, sizeFade);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const SNOW_FRAG = `
+  precision mediump float;
+  varying float vAlpha;
+  void main() {
+    vec2 uv = gl_PointCoord - 0.5;
+    float d = length(uv);
+    if (d > 0.5) discard;
+    float halo = smoothstep(0.5, 0.0, d);
+    halo *= halo;
+    float core = smoothstep(0.16, 0.0, d);
+    float glow = halo * 0.55 + core * 0.65;
+    vec3 col = mix(vec3(0.8, 0.9, 1.0), vec3(1.0), core);
+    gl_FragColor = vec4(col, glow * clamp(vAlpha, 0.0, 1.0) * 0.85);
+  }
+`;
+
+function buildSnow() {
+  const N = 1400;
+  const SPAN = 34;
+  const HEIGHT = 22;
+  const pos = new Float32Array(N * 3);
+  const sizes = new Float32Array(N);
+  const phases = new Float32Array(N);
+  const speeds = new Float32Array(N);
+  const sways = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = rand(-26, 26);
+    pos[i * 3 + 1] = rand(0, SPAN);               // 0..SPAN 的初始相位，实际高度在 shader 里循环
+    pos[i * 3 + 2] = rand(-22, 12);
+    sizes[i] = Math.random() < 0.1 ? rand(4.2, 6.6) : rand(1.8, 4.0);
+    phases[i] = rand(0, Math.PI * 2);
+    speeds[i] = rand(0.9, 2.4);
+    sways[i] = rand(0.25, 1.0);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+  geo.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
+  geo.setAttribute("aSpeed", new THREE.BufferAttribute(speeds, 1));
+  geo.setAttribute("aSway", new THREE.BufferAttribute(sways, 1));
+
+  snowUniforms = {
+    uTime: { value: 0 },
+    uDpr: { value: renderDpr || Math.min(window.devicePixelRatio || 1, MAX_DPR) },
+    uHeight: { value: HEIGHT },
+    uSpan: { value: SPAN },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms: snowUniforms,
+    vertexShader: SNOW_VERT,
+    fragmentShader: SNOW_FRAG,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  snowPoints = new THREE.Points(geo, mat);
+  snowPoints.frustumCulled = false;
+  scene.add(snowPoints);
 }
 
 /* ============================================================
@@ -910,6 +1000,11 @@ function step(rawDt, time) {
   heartGroup.visible = heartReveal > 0.01;
 
   updatePhotos(time, fadeCur);
+  // 下雪：减弱动态时定格雪花，不持续飘落
+  if (snowUniforms) {
+    snowUniforms.uTime.value = openingReduced.matches ? 0 : time;
+    snowUniforms.uDpr.value = renderDpr;
+  }
   controls.update();
   renderer.render(scene, camera);
 }
@@ -954,6 +1049,7 @@ export function bootScene() {
   scene.add(treeRoot);
 
   buildStars();
+  buildSnow();
   buildTreeParticles();
   buildGroundRings();
   buildTopHeart();
