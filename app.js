@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224l";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224m";
 import { HandLandmarker, FilesetResolver } from "./vendor/mediapipe/vision_bundle.mjs";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
@@ -355,7 +355,7 @@ async function loadHandModel() {
       lap("CPU 推理就绪");
     }
     modelOk = true;
-    setStatus("手势识别已就绪 · 点击开启摄像头", "ready");
+    setStatus("手势识别已就绪", "ready");
   } catch (err) {
     console.error("手势模型加载失败", err);
     modelOk = false;
@@ -1227,44 +1227,74 @@ function enterExperience(withCamera) {
   els.cameraPanel.classList.toggle("is-visible", withCamera);
   els.cameraPanel.classList.toggle("is-collapsed", !withCamera);
   setTimeout(() => { els.intro.style.display = "none"; }, 1000);
-  showWelcomeOnce();
+  // 等开场动画播完再弹新手引导，避免盖住粒子开场
+  if (window.__treeOpeningDone) showWelcomeOnce();
+  else window.addEventListener("xmas:opening-reveal", () => showWelcomeOnce(), { once: true });
+}
+
+let cameraStarting = null;
+
+function handleCameraError(e) {
+  console.error(e);
+  const denied = e && (e.name === "NotAllowedError" || e.name === "PermissionDeniedError");
+  showToast(denied ? "未获得摄像头权限 · 点击「开启摄像头」重试，或选择无摄像头漫游"
+    : "摄像头开启失败：" + ((e && (e.message || e.name)) || "未知错误"), 4600);
+  revealIntro();   // 失败时回到入场卡片，让用户手动重试或走漫游模式
 }
 
 async function startCamera() {
   if (stream) { enterExperience(true); startLoop(); return; }
+  if (cameraStarting) return cameraStarting;
 
-  // 模型未就绪时先等待，而不是静默无响应
-  if (!handLandmarker) {
-    els.startLabel.textContent = "模型加载中…";
-    setStatus("手势模型加载中，请稍候…");
-    const ok = await modelReady;
-    if (!ok || !handLandmarker) {
+  cameraStarting = (async () => {
+    try {
+      els.startLabel.textContent = "正在开启…";
+      setStatus("正在开启摄像头…");
+      // 摄像头授权与手势模型加载并行，页面加载后第一时间弹授权、出画面
+      const mediaPromise = navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      mediaPromise.catch(() => {});   // 模型等待期间先吞掉，后面 await 时再处理
+
+      if (!handLandmarker) {
+        els.startLabel.textContent = "模型加载中…";
+        setStatus("手势模型加载中，请稍候…");
+        const ok = await modelReady;
+        if (!ok || !handLandmarker) {
+          mediaPromise.then((m) => m.getTracks().forEach((t) => t.stop())).catch(() => {});
+          els.startLabel.textContent = "开启摄像头";
+          setStatus("手势模型加载失败 · 请刷新重试或使用无摄像头漫游", "error");
+          showToast("手势模型加载失败，请刷新页面重试", 4500);
+          revealIntro();
+          return;
+        }
+      }
+
+      try {
+        stream = await mediaPromise;
+      } catch (e) {
+        handleCameraError(e);
+        return;
+      }
+
+      els.webcam.srcObject = stream;
+      await els.webcam.play();
+      els.overlay.width = els.webcam.videoWidth || 1280;
+      els.overlay.height = els.webcam.videoHeight || 720;
+      els.webcam.classList.add("is-playing");
+      lastVideoTime = -1;
+      enterExperience(true);
+      startLoop();
+      showToast("摄像头已开启 · 试试握拳与张开 ✦", 3600);
+    } catch (e) {
+      handleCameraError(e);
+    } finally {
       els.startLabel.textContent = "开启摄像头";
-      showToast("手势模型加载失败，请刷新页面重试", 4500);
-      return;
+      cameraStarting = null;
     }
-  }
-
-  els.startLabel.textContent = "正在开启…";
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-      audio: false,
-    });
-    els.webcam.srcObject = stream;
-    await els.webcam.play();
-    els.overlay.width = els.webcam.videoWidth || 1280;
-    els.overlay.height = els.webcam.videoHeight || 720;
-    els.webcam.classList.add("is-playing");
-    lastVideoTime = -1;
-    enterExperience(true);
-    startLoop();
-    showToast("摄像头已开启 · 试试握拳与张开 ✦", 3600);
-  } catch (e) {
-    console.error(e);
-    showToast("摄像头开启失败：" + (e.message || e.name), 4200);
-  }
-  els.startLabel.textContent = "开启摄像头";
+  })();
+  return cameraStarting;
 }
 
 els.startCamera.addEventListener("click", startCamera);
@@ -1277,7 +1307,7 @@ els.cameraToggle.addEventListener("click", () => {
   if (stream) {
     els.cameraPanel.classList.toggle("is-visible");
   } else {
-    setStatus(handLandmarker ? "点击开启摄像头" : "手势模型加载中…", handLandmarker ? "ready" : "");
+    setStatus(handLandmarker ? "手势识别已就绪 · 正在开启摄像头…" : "手势模型加载中…", handLandmarker ? "ready" : "");
     startCamera();
   }
 });
@@ -1369,5 +1399,6 @@ document.addEventListener("keydown", (e) => {
 
 console.log("✅ 全部交互已绑定");
 
-// 页面打开即启动 3D 场景：在入场卡片后面播放「星星弹跳旋转 → 带出圣诞树」开场
+// 页面打开即启动 3D 场景（开场在后台播放），同时自动开启摄像头并开始手势识别
 bootScene();
+startCamera();
