@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224p";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224q";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -606,14 +606,9 @@ function updateGesture(results) {
   gesture.point = hs.some(h => h.point) && !okNow;
   gesture.ok = okNow;
 
-  // OK 手势：从无到有时发一次脉冲（带冷却，避免持续触发）
-  // 接管模式下交给 ML 层的边沿触发，这里跳过，避免同一手势触发两次文案
+  // OK 手势：识别到就递增脉冲（不再受冷却与 ML 接管开关限制，保证比 OK 必出祝福语）
   const tOk = now();
-  const mlDriving = learnConfig.takeover && !learnConfig.previewMode;
-  if (okNow && !okPrev && tOk > okCooldownUntil && !mlDriving) {
-    gesture.okPulse++;
-    okCooldownUntil = tOk + 2600;
-  }
+  if (okNow && !okPrev) gesture.okPulse++;
   okPrev = okNow;
 
   // 主导手：优先正在指向的，其次捏合的
@@ -1028,9 +1023,15 @@ function showWishQuote() {
 }
 
 let lastOkPulse = 0;
+let okRetriggerAt = 0;
 function watchOkPulse() {
-  if (gesture.okPulse !== lastOkPulse) {
-    lastOkPulse = gesture.okPulse;
+  const pulse = gesture.okPulse !== lastOkPulse;
+  if (pulse) lastOkPulse = gesture.okPulse;
+  if (wishAnimating) return;
+  const t = now();
+  // 边沿触发或持续保持 OK 都会展示：上一句收起后若还比着 OK，短暂停顿再换下一句
+  if ((pulse || gesture.ok) && t >= okRetriggerAt) {
+    okRetriggerAt = t + 5200;   // 祝福语一轮约 4.5s，留约 0.7s 间隙再续下一句
     showWishQuote();
   }
 }
