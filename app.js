@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224o";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224p";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -123,7 +123,7 @@ let okPrev = false;          // 上一帧 OK 状态，用于边沿触发
 let okCooldownUntil = 0;     // OK 触发冷却
 let currentLandmarks = [];  // 当前帧手部关键点，供全屏追踪可视化使用
 let leadHandIdx = 0;        // 主导手索引（做「9」手势检测用）
-let trackingVisible = true; // 全屏追踪可视化开关（V 键切换）
+let trackingVisible = false; // 全屏手势骨架线默认隐藏（按 V 键可开启）
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -150,6 +150,7 @@ function resetGestureState() {
   lastPalmAngleTime = 0;
   smoothSpin = 0;
   smoothOpenness = 0;
+  tapSamples.length = 0;
   resetRecognition();           // 清 ML 侧预测/保持/边沿
   showToast("识别状态已重置 · 请重新摆手势", 1500);
 }
@@ -394,6 +395,7 @@ function handleDetectionResult(rawLandmarks) {
   drawTrail();
   updateHUD();
   watchOkPulse();
+  watchTapPulse();
   updateTrainer(t);
 }
 loadHandModel();
@@ -512,11 +514,36 @@ function classifyHand(lm, handIdx) {
 
   return {
     openness, pinch, point, ok, indexBend, indexReach, palmAngle, exts, thumbOpen, pinchRatio,
+    // 指尖相对手掌的深度（越大越靠近镜头）与屏幕高度，用于识别「轻点」
+    tipDepth: ((Number.isFinite(lm[0].z) ? lm[0].z : 0) - (Number.isFinite(lm[8].z) ? lm[8].z : 0)) / scale,
+    tipY: lm[8].y,
     palm: { x: cx, y: cy },
     pinchPoint: { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 },
     index: { x: lm[8].x, y: lm[8].y },
     pip8: lm[6], mcp8: lm[5], dip8: lm[7], thumbTip: lm[4],
   };
+}
+
+// 食指轻点翻照片：记录指向手最近 220ms 的指尖深度/高度采样
+const tapSamples = [];
+let tapCooldownUntil = 0;
+function updateFingerTap(hand, pointing, tNow) {
+  if (!pointing) { tapSamples.length = 0; return false; }
+  tapSamples.push({ t: tNow, depth: hand.tipDepth, y: hand.tipY });
+  while (tapSamples.length && tNow - tapSamples[0].t > 220) tapSamples.shift();
+  if (tNow < tapCooldownUntil || tapSamples.length < 2) return false;
+  const prev = tapSamples[0], cur = tapSamples[tapSamples.length - 1];
+  const dDepth = cur.depth - prev.depth;
+  const dY = cur.y - prev.y;
+  // 指尖快速向镜头前戳，或明显向下轻点（都限制在 220ms 窗口内，避免慢速移动误触）
+  const poke = dDepth > 0.5;
+  const dip = dY > 0.085 && dDepth > 0.15;
+  if (poke || dip) {
+    tapCooldownUntil = tNow + 1400;
+    tapSamples.length = 0;
+    return true;
+  }
+  return false;
 }
 
 function updateGesture(results) {
@@ -550,6 +577,7 @@ function updateGesture(results) {
     gesture.ok = false;
     okPrev = false;
     lastPalmAngle = null;
+    tapSamples.length = 0;
     pointStates[0] = pointStates[1] = false;
     pinchStates[0] = pinchStates[1] = false;
     okStates[0] = okStates[1] = false;
@@ -601,6 +629,8 @@ function updateGesture(results) {
   // 用「手腕(0)→中指根(9)」主轴与「食指根(5)→小指根(17)」横轴的组合角，
   // 比单用横轴更稳定；逐帧差分（处理 ±π 跨界）后做对称增益与快速平滑。
   const tNow = now();
+  // 指向状态下快速前戳/下点 → 轻点触发一张随机回忆弹出
+  if (updateFingerTap(pointer, gesture.point, tNow)) gesture.tapPulse++;
   const pa = pointer.palmAngle;
   let spinActive = false;
   if (lastPalmAngle !== null && tNow - lastPalmAngleTime < 100) {
@@ -1006,6 +1036,29 @@ function watchOkPulse() {
 }
 
 /* ============================================================
+   六·六、食指轻点 —— 随机弹出一张树上的照片
+   ============================================================ */
+let lastTapPulse = 0;
+let lastShownPhotoId = null;
+function showRandomPhoto() {
+  if (!photos.length) {
+    showToast("树上还没挂照片 · 把照片放进项目目录或打开「回忆」上传吧", 3200);
+    return;
+  }
+  const pool = photos.length > 1 ? photos.filter(p => p.id !== lastShownPhotoId) : photos;
+  const rec = pool[Math.floor(Math.random() * pool.length)];
+  lastShownPhotoId = rec.id;
+  closeMemory();
+  openViewer(rec);
+}
+function watchTapPulse() {
+  if (gesture.tapPulse !== lastTapPulse) {
+    lastTapPulse = gesture.tapPulse;
+    showRandomPhoto();
+  }
+}
+
+/* ============================================================
    七、大图查看器（每张照片不同的过渡动效）
    ============================================================ */
 const VIEWER_ENTRANCES = [
@@ -1331,7 +1384,7 @@ async function startCamera() {
       lastVideoTime = -1;
       enterExperience(true);
       startLoop();
-      showToast("摄像头已开启 · 试试握拳与张开 ✦", 3600);
+      showToast("摄像头已开启 · 试试握拳、张开，伸食指轻点翻出一张回忆 ✦", 4200);
     } catch (e) {
       handleCameraError(e);
     } finally {
