@@ -1,7 +1,7 @@
 // ============================================================
 // app.js — MediaPipe 手势识别 + 全部 UI 交互
 // ============================================================
-import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224w";
+import { bootScene, addPhoto, removePhoto, getScreenPhotos, highlightPhoto, pulsePhoto } from "./main.js?v=20261224x";
 import { gesture, photos, bus } from "./store.js";
 import { recognize, applyTakeover, updateTrainer, initTrainer, showTrainer, resetRecognition, setPreviewMode, togglePreviewMode, config as learnConfig } from "./gesture-learn.js";
 
@@ -40,6 +40,7 @@ const els = {
   memoryList: $("memory-list"),
   memoryCount: $("memory-count"),
   photoSettingsBtn: $("photo-settings-btn"),
+  musicBtn: $("music-btn"),
   photoSettingsPanel: $("photo-settings-panel"),
   photoSettingsClose: $("photo-settings-close"),
   photoSettingsList: $("photo-settings-list"),
@@ -1740,6 +1741,88 @@ requestAnimationFrame(function idleDraw() {
   if (!loopRunning) drawTrail();
   requestAnimationFrame(idleDraw);
 });
+
+/* --------------------- 背景音乐 --------------------- */
+const music = new Audio("./music/bgm.mp3");
+music.loop = true;
+music.preload = "auto";
+music.volume = 0.55;
+let musicOn = true;
+let musicGestureArmed = false;
+const MUSIC_GESTURES = ["pointerdown", "touchstart", "click", "keydown"];
+
+function syncMusicButton() {
+  if (!els.musicBtn) return;
+  // 自动播放被浏览器拦截时保持轻微呼吸提示，直到用户第一次交互或手动关闭
+  const waiting = musicOn && musicGestureArmed && music.paused;
+  els.musicBtn.classList.toggle("is-off", !musicOn);
+  els.musicBtn.classList.toggle("is-pending", waiting);
+  els.musicBtn.setAttribute("aria-pressed", String(musicOn));
+  const label = musicOn ? "关闭音乐" : "开启音乐";
+  els.musicBtn.title = label;
+  els.musicBtn.setAttribute("aria-label", label);
+}
+
+function disarmMusicGesture() {
+  if (!musicGestureArmed) return;
+  musicGestureArmed = false;
+  MUSIC_GESTURES.forEach((evt) => window.removeEventListener(evt, onMusicGesture, true));
+}
+
+function onMusicGesture(e) {
+  if (e.target instanceof Element && e.target.closest("#music-btn")) return;
+  disarmMusicGesture();
+  syncMusicButton();
+  playMusic();
+}
+
+function armMusicGesture() {
+  if (musicGestureArmed) return;
+  musicGestureArmed = true;
+  MUSIC_GESTURES.forEach((evt) => window.addEventListener(evt, onMusicGesture, true));
+  syncMusicButton();
+}
+
+function playMusic() {
+  if (!musicOn || !music.paused) return;
+  const p = music.play();
+  if (p && typeof p.catch === "function") {
+    p.catch(() => {
+      // 浏览器限制无交互自动播放：等第一次点击 / 触摸 / 按键时再响
+      if (musicOn && music.paused) armMusicGesture();
+    });
+  }
+}
+
+music.addEventListener("playing", () => {
+  disarmMusicGesture();
+  syncMusicButton();
+});
+music.addEventListener("pause", syncMusicButton);
+music.addEventListener("error", () => {
+  musicOn = false;
+  disarmMusicGesture();
+  syncMusicButton();
+  if (els.musicBtn) els.musicBtn.hidden = true;
+});
+
+if (els.musicBtn) {
+  els.musicBtn.addEventListener("click", () => {
+    if (musicOn) {
+      musicOn = false;
+      disarmMusicGesture();
+      music.pause();
+    } else {
+      musicOn = true;
+      syncMusicButton();
+      playMusic();
+    }
+    syncMusicButton();
+  });
+}
+
+syncMusicButton();
+playMusic();
 
 // 键盘快捷：Esc 关闭大图 / 面板
 document.addEventListener("keydown", (e) => {

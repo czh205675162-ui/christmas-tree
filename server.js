@@ -19,6 +19,10 @@ const MIME = {
   ".gif": "image/gif",
   ".webp": "image/webp",
   ".bmp": "image/bmp",
+  ".mp3": "audio/mpeg",
+  ".flac": "audio/flac",
+  ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
   ".wasm": "application/wasm",
   ".task": "application/octet-stream",
   ".tgz": "application/gzip",
@@ -96,7 +100,7 @@ const server = http.createServer((req, res) => {
       return;
     }
     // 代码类资源不设强缓存，避免改完前端后浏览器仍执行旧版脚本
-    const cacheable = [".wasm", ".task", ".png", ".jpg", ".jpeg", ".webp", ".svg"].includes(ext);
+    const cacheable = [".wasm", ".task", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".mp3", ".flac", ".ogg", ".wav"].includes(ext);
     res.writeHead(200, {
       "Content-Type": ctype,
       "Cache-Control": cacheable ? "public, max-age=604800" : "no-cache",

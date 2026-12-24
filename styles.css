@@ -285,6 +285,38 @@ svg {
   background: rgba(255, 224, 160, 0.08);
 }
 
+.icon-btn .music-slash {
+  opacity: 0;
+  transition: opacity 200ms var(--ease-soft);
+}
+
+.icon-btn.is-off .music-slash {
+  opacity: 1;
+}
+
+.icon-btn.is-off svg {
+  opacity: 0.55;
+}
+
+.icon-btn.is-off span {
+  opacity: 0.7;
+}
+
+.icon-btn.is-pending {
+  animation: music-pending 1.8s ease-in-out infinite;
+}
+
+@keyframes music-pending {
+  0%, 100% {
+    color: var(--ivory-soft);
+    box-shadow: 0 0 0 0 rgba(255, 224, 160, 0);
+  }
+  50% {
+    color: var(--gold-bright);
+    box-shadow: 0 0 12px 0 rgba(255, 224, 160, 0.45);
+  }
+}
+
 .action-rule {
   width: 1px;
   height: 15px;
